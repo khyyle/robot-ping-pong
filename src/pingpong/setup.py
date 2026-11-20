@@ -6,7 +6,8 @@ package_name = 'pingpong'
 # create a mapping of other files to be copied into the src->install build
 # this list is of format: [(<install folder>, <files to place therein>)]
 other_files = [
-    ('share/' + package_name + '/launch', glob('launch/*'))
+    ('share/' + package_name + '/launch', glob('launch/*')),
+    ('share/' + package_name + '/urdf', glob('urdf/*')),
 ]
 
 setup(

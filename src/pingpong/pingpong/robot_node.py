@@ -1,6 +1,6 @@
 '''robot_node.py
-    This node controls the pose of the 7DOF Franka Panda 
-    (`franka_description/robots/panda_arm.urdf`).
+    This node controls the pose of the 7DOF Franka Panda with a paddle attachment
+    (`urdf/panda_paddle.urdf.xacro).
 
     Node:       /trajectory
     Publish:    /joint_states       sensor_msgs/JointState
@@ -38,7 +38,7 @@ class TrajectoryNode(Node):
         self.joint_names = [f"panda_joint{i}" for i in range(1, 8)]
         self.n_joints = len(self.joint_names)
 
-        self.chain = KinematicChain(self, "panda_link0", "panda_link8", self.joint_names)
+        self.chain = KinematicChain(self, "panda_link0", "paddle_front_face", self.joint_names)
         
         self.q_home = np.array([0.0, -0.65, 0.0, -2.15, 0.0, 1.5, 0.78]) # manually tested home configuration
 

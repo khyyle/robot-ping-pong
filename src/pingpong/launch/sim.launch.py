@@ -21,10 +21,10 @@ from launch_ros.actions import Node
 
 def generate_launch_description():
     # locate RVIZ configuration file
-    rviz_config = os.path.join(pkgdir("utils"), "rviz", "viewurdfplus.rviz")
+    rviz_config = os.path.join(pkgdir("utils"), "rviz", "viewurdf.rviz")
 
     # locate the panda urdf file
-    urdf = os.path.join(pkgdir("franka_description"), "robots", "panda_arm.urdf")
+    urdf = os.path.join(pkgdir("pingpong"), "urdf", "panda_paddle.urdf")
 
     # Load the robot's URDF file (XML).
     with open(urdf, 'r') as file:

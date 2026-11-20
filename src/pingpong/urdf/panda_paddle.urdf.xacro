@@ -1,0 +1,8 @@
+<?xml version='1.0' encoding='utf-8'?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="panda_pingpong">
+    <xacro:include filename="$(find franka_description)/robots/panda_arm.xacro" />
+    <xacro:include filename="paddle.xacro"/>
+    
+    <xacro:panda_arm safety_distance="0.03"/>
+    <xacro:paddle connected_to="panda_link8"/>
+</robot>

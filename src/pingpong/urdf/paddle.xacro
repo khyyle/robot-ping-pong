@@ -1,0 +1,104 @@
+<?xml version='1.0' encoding='utf-8'?>
+<robot name="paddle" xmlns:xacro="http://www.ros.org/wiki/xacro">
+
+    <!-- connected_to: the link to mount the paddle on-->
+    <xacro:macro name="paddle" params="connected_to">
+        <xacro:property name="radius" value="0.09"/>
+        <xacro:property name="thickness" value="0.015"/>
+        <xacro:property name="handle_length" value="0.10"/>
+        <xacro:property name="handle_radius" value="0.011"/>
+        <xacro:property name="handle_overlap" value="0.01"/>
+
+        <!-- KINEMATICS -->
+
+        <!-- Put the handle frame at requested mount with the same orientation and position -->
+        <joint name="paddle_joint" type="fixed">
+            <parent link="${connected_to}"/>
+            <child link="paddle_handle"/>
+            <origin xyz="0 0 0" rpy="0 0 0"/>
+        </joint>
+
+        <!-- Place the paddle face frame so that the paddle overlaps the end of the 
+        handle by handle_overlap. Additionally rotate about the +Y axis so the paddle
+        face is parallel to the handle's YZ plane -->
+        <joint name="handle_to_paddle" type="fixed">
+            <parent link="paddle_handle"/>
+            <child link="paddle"/>
+            <origin xyz="0 0 ${handle_length - handle_overlap + radius}" rpy="0 ${pi / 2} 0"/>
+        </joint>
+
+        <!-- put a frame at the center of either side of the striking surface
+        On either side, the +Z axis points out of the rubber toward the ball -->
+       <joint name="paddle_to_front_face" type="fixed">
+            <parent link="paddle"/>
+            <child link="paddle_front_face"/>
+            <origin xyz="0 0 ${thickness / 2}" rpy="0 0 0"/>
+        </joint>
+        <link name="paddle_front_face">
+            <visual name="red_front">
+                <origin xyz="0 0 ${-thickness / 4}"/>
+                <geometry>
+                    <cylinder radius="${radius}" length="${thickness / 2}"/>
+                </geometry>
+                <material name="paddle_red">
+                    <color rgba="0.75 0.05 0.04 1"/>
+                </material>
+            </visual>
+        </link>
+
+        <!-- Turn the back frame 180 deg about X so its +Z axis points outward. -->
+        <joint name="paddle_to_back_face" type="fixed">
+            <parent link="paddle"/>
+            <child link="paddle_back_face"/>
+            <origin xyz="0 0 ${-thickness / 2}" rpy="${pi} 0 0"/>
+        </joint>
+        <link name="paddle_back_face">
+            <visual name="black_back">
+                <origin xyz="0 0 ${-thickness / 4}"/>
+                <geometry>
+                    <cylinder radius="${radius}" length="${thickness / 2}"/>
+                </geometry>
+                <material name="paddle_black">
+                    <color rgba="0.06 0.06 0.06 1"/>
+                </material>
+            </visual>
+        </link>
+
+        <!-- GRAPHICS AND COLLISION -->
+
+        <xacro:property name="grip_length" value="${handle_length + handle_overlap}"/>
+        <material name="paddle_wood">
+            <color rgba="0.72 0.45 0.23 1"/>
+        </material>
+
+        <!-- Draw a handle extending along the +Z axis. The drawn cylinder is shifted
+        halfway along the handle so the flat end of the 
+        handle is flush with the mount-->
+        <link name="paddle_handle">
+            <visual>
+                <origin xyz="0 0 ${grip_length / 2}"/>
+                <geometry>
+                    <cylinder radius="${handle_radius}" length="${grip_length}"/>
+                </geometry>
+                <material name="paddle_wood"/>
+            </visual>
+            <collision>
+                <origin xyz="0 0 ${grip_length / 2}"/>
+                <geometry>
+                    <cylinder radius="${handle_radius}" length="${grip_length}"/>
+                </geometry>
+            </collision>
+        </link>
+
+        <!-- wrap the full paddle in one collision surface -->
+        <link name="paddle">
+            <collision>
+                <geometry>
+                    <cylinder radius="${radius}" length="${thickness}"/>
+                </geometry>
+            </collision>
+        </link>
+
+    </xacro:macro>
+
+</robot>
