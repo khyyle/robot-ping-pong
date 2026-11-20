@@ -1,0 +1,66 @@
+[workspace]
+name = "robot-ping-pong"
+version = "0.1.0"
+description = "Development environment for RoboStack ROS packages"
+authors = ["Kyle Berkson kyleberkson@gmail.com", "Aditya Pakal <email>", "Kenneth Chan <email>"]
+channels = ["https://fast.prefix.dev/conda-forge"]
+platforms = ["linux-64", "win-64", "osx-64", "osx-arm64", "linux-aarch64"]
+
+
+[target.win-64.dependencies]
+# vs2022_win-64 = "*"  # UNCOMMENT IF USING VISUAL STUDIO 2022
+
+[target.win-64.pypi-dependencies]
+windows-curses = "*"
+
+[dependencies]
+python = "*"
+compilers = "*"
+cmake = "*"
+imutils = "*"
+make = "*"
+ninja = "*"
+pkg-config = "*"
+setuptools = "<72"
+	   
+[target.linux.dependencies]
+libgl-devel = "*"
+
+[environments]
+jazzy = { features = ["jazzy"] }
+
+
+###############################	jazzy ################################
+[feature.jazzy]
+channels = ["https://prefix.dev/robostack-jazzy"]
+
+[feature.jazzy.dependencies]
+ros-jazzy-desktop = "*"
+ros-jazzy-joint-state-publisher-gui = "*"
+ros-jazzy-nav2-bringup = "*"
+ros-jazzy-urdfdom = "*"
+ros-jazzy-urdfdom-py = "*"
+ros-jazzy-xacro = "*"
+colcon-common-extensions = "*"
+rosdep = "*"
+
+[feature.jazzy.activation]
+# Pixi may be entered from Zsh on macOS or Bash on Linux.
+# So i've changed this from .bash to .sh for POSIX compatibility
+# Uncomment after first build
+# scripts = ["install/setup.sh"]
+
+[feature.jazzy.activation.env]
+# For local operations only:
+ROS_DOMAIN_ID="1"
+ROS_AUTOMATIC_DISCOVERY_RANGE="LOCALHOST"
+# # For networked connections:
+# # Change the XX to match the appropriate domain ID.
+# ROS_DOMAIN_ID="XX"
+# ROS_AUTOMATIC_DISCOVERY_RANGE="SUBNET"
+
+[feature.jazzy.target.win-64.activation]
+# Overwrite the activation scripts for win-64.
+# IF THE FORWARD SLASH CAUSES PROBLEMS, TRY:
+#scripts = ["install\\setup.bat"]
+scripts = ["install/setup.bat"]
