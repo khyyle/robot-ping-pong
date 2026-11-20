@@ -6,6 +6,7 @@ This file starts:
     1) RVIZ, to view the robot
     2) robot_state_publisher to broadcast the robot model
     3) robot_node.py to move the joints
+    4) sim_node.py to publish the table, target, and ball
 '''
 
 import os
@@ -21,7 +22,7 @@ from launch_ros.actions import Node
 
 def generate_launch_description():
     # locate RVIZ configuration file
-    rviz_config = os.path.join(pkgdir("utils"), "rviz", "viewurdf.rviz")
+    rviz_config = os.path.join(pkgdir("pingpong"), "rviz", "sim.rviz")
 
     # locate the panda urdf file
     urdf = os.path.join(pkgdir("pingpong"), "urdf", "panda_paddle.urdf")
@@ -43,8 +44,7 @@ def generate_launch_description():
         package='rviz2',
         executable='rviz2',
         output='screen',
-        # panda URDF doesn't define a world frame, so use its base as RViz's fixed frame
-        arguments=['-d', rviz_config, "-f", "panda_link0"],
+        arguments=['-d', rviz_config],
         on_exit=Shutdown(),
     )
 
@@ -55,8 +55,11 @@ def generate_launch_description():
         output='screen',
     )
 
+    node_sim = Node(package='pingpong', executable='sim_node', output='screen')
+
     return LaunchDescription([
         node_robot_state_publisher,
         node_rviz,
         node_trajectory,
+        node_sim,
     ])
