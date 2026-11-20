@@ -2,6 +2,9 @@
 .pixi/*
 !.pixi/config.toml
 
+# IDE config
+.vscode
+
 # macOS metadata
 .DS_Store
 
