@@ -56,14 +56,18 @@ class SimNode(Node):
         
         table = TABLE
         
-        self.target_xy = (table.center_x + table.length / 4, table.center_y)
+        # default target position
+        self.default_target_xy = np.array([table.center_x + table.length / 4, table.center_y])
+        
+        # tracked target position
+        self.target_xy = self.default_target_xy 
 
         # default ball position and velocity parameters (TODO: make variable?)
-        self.release_position = (table.near_x + 0.55, table.center_y, table.top_z + 0.35)
-        self.release_velocity = (-2.0, 0.0, 1.3)  # m/s, toward the Panda and slightly upward.
+        self.default_ball_position = np.array([table.near_x + 0.55, table.center_y, table.top_z + 0.35])
+        self.default_ball_velocity = np.array([-2.0, 0.0, 1.3])  # m/s, toward the Panda and slightly upward.
 
-        # the object tracking the ball's physics parameters
-        self.ball = Ball(np.array(self.release_position), np.zeros(3))
+        # tracked ball position and velocity
+        self.ball = Ball(np.array(self.default_ball_position), np.zeros(3))
 
         # so we can detect collisions over an update interval
         self.previous_paddle: tuple[Paddle, Paddle] | None = None
@@ -90,7 +94,7 @@ class SimNode(Node):
         )
         # TODO: make this variable?
         self.ball_marker = _marker(
-            "ball", Marker.SPHERE, self.release_position,
+            "ball", Marker.SPHERE, self.default_ball_position,
             (2*BALL_RADIUS, 2*BALL_RADIUS, 2*BALL_RADIUS), (1.0, 1.0, 1.0, 1.0),
         )
         
@@ -155,7 +159,7 @@ class SimNode(Node):
             response.message = "A shot is already running."
             return response
 
-        self.ball = Ball(np.array(self.release_position), np.array(self.release_velocity))
+        self.ball = Ball(np.array(self.default_ball_position), np.array(self.default_ball_velocity))
         self.previous_paddle = None
         self.stage = SimStage.INCOMING
 
@@ -165,7 +169,6 @@ class SimNode(Node):
         return response
 
     def update(self, paddle_front_msg, paddle_back_msg) -> None:
-        # simulation must be configured to do any physics
         front_face = Paddle(
             center=p_from_Point(paddle_front_msg.pose.position),
             normal=R_from_Quaternion(paddle_front_msg.pose.orientation)[:, 2],
@@ -178,6 +181,7 @@ class SimNode(Node):
             velocity=p_from_Vector3(paddle_back_msg.twist.linear),
             omega=p_from_Vector3(paddle_back_msg.twist.angular),
         )
+
         if self.stage != SimStage.CHOOSING and self.previous_paddle is not None:
             previous_front, previous_back = self.previous_paddle # grab previous face
 
@@ -203,7 +207,6 @@ class SimNode(Node):
             # update state
             self.ball = step.ball
             
-
             if step.contact_surface is not None:
                 if self.stage == SimStage.RETURNING and step.contact_surface == "table":
                     target_error = np.linalg.norm(self.ball.p[:2] - self.target_xy)
@@ -211,14 +214,22 @@ class SimNode(Node):
                     self.get_logger().info(f"{result}. Landing was {target_error:.3f} m from target center.")
                 else:
                     self.get_logger().info(f"Shot missed. Ball hit the {step.contact_surface}.")
-                self.stage = SimStage.CHOOSING
 
+                # reset simulation
+                self.stage = SimStage.CHOOSING
+                self.ball.p, self.ball.v = self.default_ball_position, self.default_ball_velocity
+                
+                self.get_logger().info("Ping-pong ball reset")
+
+        # update markers
         ball = self.ball_marker.pose.position
         ball.x, ball.y, ball.z = self.ball.p
         
-        self.previous_paddle = (front_face, back_face)
         target = self.target_marker.pose.position
         target.x, target.y = self.target_xy
+
+        # update state
+        self.previous_paddle = (front_face, back_face)
 
         ############################################
         # publish update
