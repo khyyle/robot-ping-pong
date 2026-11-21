@@ -1,4 +1,4 @@
-"""sim_environment.py
+"""environment.py
     
     This file provides geometry definitions for elements in the simulation's scene.
     It defines parameters for a ball, target, net, and ping pong table.

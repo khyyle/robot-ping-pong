@@ -7,6 +7,7 @@ This file starts:
     2) robot_state_publisher to broadcast the robot model
     3) robot_node.py to move the joints
     4) sim_node.py to publish the table, target, and ball
+    5) sim_gui.py to start a shot
 '''
 
 import os
@@ -57,9 +58,16 @@ def generate_launch_description():
 
     node_sim = Node(package='pingpong', executable='sim_node', output='screen')
 
+    node_start_gui = Node(
+        package='pingpong',
+        executable='shot_gui',
+        output='screen',
+    )
+
     return LaunchDescription([
         node_robot_state_publisher,
         node_rviz,
         node_trajectory,
         node_sim,
+        node_start_gui,
     ])

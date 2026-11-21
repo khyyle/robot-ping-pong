@@ -1,10 +1,22 @@
 """sim_node.py
 
-    This node publishes the table, net, target and ball positions in RVIZ, orchestrating
-    the overall simulation.
+    This node simulates one ping-pong shot at a time, managing the physics and scene.
 
-    Start the selected shot from a second ROS terminal:
-        ros2 service call /pingpong/run std_srvs/srv/Trigger '{}'
+    Node:           /sim
+    
+    Service server: /pingpong/run           std_srvs/srv/Trigger
+                    Start a shot with the current feed and target
+
+    Subscribe:      /clicked_point          geometry_msgs/msg/PointStamped
+                        select target position
+                    /pingpong/paddle/front  pingpong_interfaces/msg/PaddleFaceState
+                    /pingpong/paddle/back   pingpong_interfaces/msg/PaddleFaceState
+                        paddle faces used to detect and resolve ball contact
+                    
+    Publish         /pingpong/scene         visualization_msgs/msg/MarkerArray
+                        Table, net, target, and ball markers for RViz
+                    /pingpong/shot_result   std_msgs/msg/String
+                        Shot outcome.
 """
 
 from enum import Enum
@@ -16,7 +28,7 @@ from geometry_msgs.msg import Point, PointStamped, Vector3
 from message_filters import Subscriber, TimeSynchronizer
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
-from std_msgs.msg import ColorRGBA
+from std_msgs.msg import ColorRGBA, String
 from std_srvs.srv import Trigger
 from visualization_msgs.msg import Marker, MarkerArray
 
@@ -24,7 +36,7 @@ from utils.TransformHelpers import R_from_Quaternion, p_from_Point, p_from_Vecto
 
 from pingpong_interfaces.msg import PaddleFaceState
 from .physics import Ball, Paddle, step_ball
-from .sim_environment import (
+from .environment import (
     TABLE, NET_HEIGHT, NET_OVERHANG, TARGET_RADIUS,
     BALL_RADIUS, FRAME_ID, can_place_target
 )
@@ -105,6 +117,7 @@ class SimNode(Node):
         # setup node logistics
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.scene_pub = self.create_publisher(MarkerArray, "/pingpong/scene", qos)
+        self.shot_result_pub = self.create_publisher(String, "/pingpong/shot_result", 1)
         self.create_subscription(PointStamped, "/clicked_point", self.select_target, 10)
         self.create_service(Trigger, "/pingpong/run", self.start_shot)
 
@@ -210,10 +223,13 @@ class SimNode(Node):
             if step.contact_surface is not None:
                 if self.stage == SimStage.RETURNING and step.contact_surface == "table":
                     target_error = np.linalg.norm(self.ball.p[:2] - self.target_xy)
-                    result = "Target hit" if target_error <= TARGET_RADIUS else "Target missed"
-                    self.get_logger().info(f"{result}. Landing was {target_error:.3f} m from target center.")
+                    outcome = "Target hit" if target_error <= TARGET_RADIUS else "Target missed"
+                    result = f"{outcome}. Landing was {target_error:.3f} m from target center."
                 else:
-                    self.get_logger().info(f"Shot missed. Ball hit the {step.contact_surface}.")
+                    result = f"Shot missed. Ball hit the {step.contact_surface}."
+
+                self.get_logger().info(result)
+                self.shot_result_pub.publish(String(data=result))
 
                 # reset simulation
                 self.stage = SimStage.CHOOSING

@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .sim_environment import BALL_RADIUS, FLOOR_Z, NET_HEIGHT, NET_OVERHANG, TABLE
+from .environment import BALL_RADIUS, FLOOR_Z, NET_HEIGHT, NET_OVERHANG, TABLE
 
 GRAVITY_ACCEL = 9.81 # m/s2
 GRAVITY = np.array([0.0, 0.0, -GRAVITY_ACCEL])

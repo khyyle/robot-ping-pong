@@ -21,6 +21,7 @@
   <depend>visualization_msgs</depend>
   <depend>std_msgs</depend>
   <depend>std_srvs</depend>
+  <exec_depend>python3-pyqt5</exec_depend>
   <depend>urdfdom_py</depend>
   <depend>python3-numpy</depend>
   <depend>utils</depend>

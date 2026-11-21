@@ -7,8 +7,8 @@
 """
 
 import numpy as np
-from pingpong.physics import Ball, GRAVITY, Paddle, PADDLE_RESTITUTION, step_ball
-from pingpong.sim_environment import BALL_RADIUS, FLOOR_Z, TABLE
+from pingpong.simulation.physics import Ball, GRAVITY, Paddle, PADDLE_RESTITUTION, step_ball
+from pingpong.simulation.environment import BALL_RADIUS, FLOOR_Z, TABLE
 import pytest
 
 
