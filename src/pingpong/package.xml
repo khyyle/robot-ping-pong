@@ -12,15 +12,20 @@
   <depend>xacro</depend>
   <depend>robot_state_publisher</depend>
   <depend>rviz2</depend>
+  <exec_depend>ament_index_python</exec_depend>
   <depend>launch</depend>
   <depend>launch_ros</depend>
   <depend>sensor_msgs</depend>
   <depend>geometry_msgs</depend>
+  <exec_depend>pingpong_interfaces</exec_depend>
   <depend>visualization_msgs</depend>
   <depend>std_msgs</depend>
+  <depend>std_srvs</depend>
   <depend>urdfdom_py</depend>
   <depend>python3-numpy</depend>
   <depend>utils</depend>
+  <exec_depend>message_filters</exec_depend>
+  <exec_depend>tf2_ros_py</exec_depend>
 
   <test_depend>ament_copyright</test_depend>
   <test_depend>ament_flake8</test_depend>

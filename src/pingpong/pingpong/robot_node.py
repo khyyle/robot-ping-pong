@@ -4,8 +4,14 @@
 
     Node:       /trajectory
     Publish:    /joint_states       sensor_msgs/JointState
-                /pose               geometry_msgs.msg/PostStamped
+                    commanded positions and velocities of the arm joints
+                /pose               geometry_msgs.msg/PoseStamped
+                    position of the front face center and orientation of paddle_front_face
                 /twist              geometry_msgs.msg/TwistStamped
+                    linear velocity of the front face center and angular velocity of the paddle
+                /pingpong/paddle/front, /pingpong/paddle/back
+                    pingpong_interfaces/msg/PaddleFaceState for each face in panda_link0
+                    both samples share a timestamp, and each face's +Z points out of the paddle
 '''
 
 import rclpy
@@ -16,6 +22,7 @@ from asyncio import Future
 from rclpy.node import Node
 from geometry_msgs.msg import PoseStamped, TwistStamped
 from geometry_msgs.msg import TransformStamped
+from pingpong_interfaces.msg import PaddleFaceState
 from sensor_msgs.msg import JointState
 from std_msgs.msg import Header
 
@@ -38,7 +45,8 @@ class TrajectoryNode(Node):
         self.joint_names = [f"panda_joint{i}" for i in range(1, 8)]
         self.n_joints = len(self.joint_names)
 
-        self.chain = KinematicChain(self, "panda_link0", "paddle_front_face", self.joint_names)
+        self.front_chain = KinematicChain(self, "panda_link0", "paddle_front_face", self.joint_names)
+        self.back_chain = KinematicChain(self, "panda_link0", "paddle_back_face", self.joint_names)
         
         self.q_home = np.array([0.0, -0.65, 0.0, -2.15, 0.0, 1.5, 0.78]) # manually tested home configuration
 
@@ -49,6 +57,8 @@ class TrajectoryNode(Node):
         self.pubjoint = self.create_publisher(JointState, '/joint_states', 10)
         self.pubpose  = self.create_publisher(PoseStamped, '/pose', 10)
         self.pubtwist = self.create_publisher(TwistStamped, '/twist', 10)
+        self.pub_front = self.create_publisher(PaddleFaceState, '/pingpong/paddle/front', 10)
+        self.pub_back = self.create_publisher(PaddleFaceState, '/pingpong/paddle/back', 10)
         self.tfbroad  = tf2_ros.TransformBroadcaster(self)
 
         # wait for a connection to ensure we don't start until full system ready
@@ -89,9 +99,10 @@ class TrajectoryNode(Node):
         qcdot = np.zeros(self.n_joints) # no movement (for now) 
 
         # scaffold to populate pose, twist and transform nodes
-        pd, Rd, Jv, Jw = self.chain.fkin(qc)
+        pd, Rd, Jv, Jw = self.front_chain.fkin(qc)
         vd = Jv @ qcdot
         wd = Jw @ qcdot
+        p_back, R_back, Jv_back, Jw_back = self.back_chain.fkin(qc)
 
         ##############################################################
         # finish by publishing the data (joint and task commands)
@@ -105,14 +116,18 @@ class TrajectoryNode(Node):
             position=qc,
             velocity=qcdot,
         ))
-        self.pubpose.publish(PoseStamped(
-            header=header,
-            pose=th.Pose_from_Rp(Rd,pd)    
-        ))
-        self.pubtwist.publish(TwistStamped(
-            header=header,
-            twist=th.Twist_from_vw(vd,wd)
-        ))
+        front = PaddleFaceState(
+            header=header, pose=th.Pose_from_Rp(Rd, pd), twist=th.Twist_from_vw(vd, wd),
+        )
+        back = PaddleFaceState(
+            header=header, pose=th.Pose_from_Rp(R_back, p_back),
+            twist=th.Twist_from_vw(Jv_back @ qcdot, Jw_back @ qcdot),
+        )
+        self.pub_front.publish(front)
+        self.pub_back.publish(back)
+        # Keep the front pose and twist available to the course plotting tools.
+        self.pubpose.publish(PoseStamped(header=header, pose=front.pose))
+        self.pubtwist.publish(TwistStamped(header=header, twist=front.twist))
         # this will show a specified "target" orientation in RViz and is illustrated by 
         # adding a small delta to the supplied position / rotation
         self.tfbroad.sendTransform(TransformStamped(

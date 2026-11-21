@@ -2,18 +2,28 @@
 
     This node publishes the table, net, target and ball positions in RVIZ, orchestrating
     the overall simulation.
+
+    Start the selected shot from a second ROS terminal:
+        ros2 service call /pingpong/run std_srvs/srv/Trigger '{}'
 """
 
 from enum import Enum
 from asyncio import Future
 
+import numpy as np
 import rclpy
 from geometry_msgs.msg import Point, PointStamped, Vector3
+from message_filters import Subscriber, TimeSynchronizer
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from std_msgs.msg import ColorRGBA
+from std_srvs.srv import Trigger
 from visualization_msgs.msg import Marker, MarkerArray
 
+from utils.TransformHelpers import R_from_Quaternion, p_from_Point, p_from_Vector3
+
+from pingpong_interfaces.msg import PaddleFaceState
+from .physics import Ball, Paddle, step_ball
 from .sim_environment import (
     TABLE, NET_HEIGHT, NET_OVERHANG, TARGET_RADIUS,
     BALL_RADIUS, FRAME_ID, can_place_target
@@ -43,35 +53,44 @@ class SimNode(Node):
         # Initialize simulation environment
         
         self.stage = SimStage.CHOOSING
+        
         table = TABLE
+        
         self.target_xy = (table.center_x + table.length / 4, table.center_y)
-        self.ball_position = (table.near_x + 0.55, table.center_y, table.top_z + 0.35)
 
-        # create the table marker
+        # default ball position and velocity parameters (TODO: make variable?)
+        self.release_position = (table.near_x + 0.55, table.center_y, table.top_z + 0.35)
+        self.release_velocity = (-2.0, 0.0, 1.3)  # m/s, toward the Panda and slightly upward.
+
+        # the object tracking the ball's physics parameters
+        self.ball = Ball(np.array(self.release_position), np.zeros(3))
+
+        # so we can detect collisions over an update interval
+        self.previous_paddle: tuple[Paddle, Paddle] | None = None
+
+        ################
+        # visual assets
         thickness = 0.025
         tabletop = _marker(
             "table", Marker.CUBE,
             (table.center_x, table.center_y, table.top_z - thickness / 2),
             (table.length, table.width, thickness), (0.10, 0.32, 0.45, 1.0),
         )
-        # create a net marker
         net = _marker(
             "net", Marker.CUBE,
             (table.center_x, table.center_y, table.top_z + NET_HEIGHT / 2),
             (0.006, table.width + 2 * NET_OVERHANG, NET_HEIGHT),
             (0.85, 0.85, 0.85, 0.65),
         )
-        
-        # draw a fixed target on top of the table (TODO: make this variable?)
+        # TODO: make this variable?
         target_diameter = 2 * TARGET_RADIUS
         self.target_marker = _marker(
             "target", Marker.CYLINDER, (*self.target_xy, table.top_z + 0.001),
             (target_diameter, target_diameter, 0.002), (1.0, 0.65, 0.10, 1.0),
         )
-
-        # draw the ball marker (TODO: make this variable?)
+        # TODO: make this variable?
         self.ball_marker = _marker(
-            "ball", Marker.SPHERE, self.ball_position,
+            "ball", Marker.SPHERE, self.release_position,
             (2*BALL_RADIUS, 2*BALL_RADIUS, 2*BALL_RADIUS), (1.0, 1.0, 1.0, 1.0),
         )
         
@@ -83,17 +102,25 @@ class SimNode(Node):
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.scene_pub = self.create_publisher(MarkerArray, "/pingpong/scene", qos)
         self.create_subscription(PointStamped, "/clicked_point", self.select_target, 10)
+        self.create_service(Trigger, "/pingpong/run", self.start_shot)
 
-        
-        self.dt = 0.01  # 100Hz
-        self.t = -self.dt #seconds since start
-        self.now = self.get_clock().now() # ROS time
-        self.timer = self.create_timer(self.dt, self.update)
-        self.get_logger().info("Running simulation dt of %f seconds (%fHz)" %
-                               (self.dt, 1/self.dt))
+        paddle_front = Subscriber(self, PaddleFaceState, "/pingpong/paddle/front")
+        paddle_back = Subscriber(self, PaddleFaceState, "/pingpong/paddle/back")
+        self.paddle_sync = TimeSynchronizer([paddle_front, paddle_back], queue_size=10)
+        self.paddle_sync.registerCallback(self.update)
+
+        self.dt = 0.01 # 100 Hz. This needs to match robot_node.py
 
     def select_target(self, msg: PointStamped) -> None:
-        """Accept the XY coordinates of an RViz Publish Point click between shots."""
+        """
+        Set the XY coordinates of the target to the XY coordinates of
+        a valid RViz Publish Point click.
+
+        Parameters
+        ----------
+        msg: PointStamped
+            The 3D point published by RViz
+        """
         if self.stage != SimStage.CHOOSING:
             self.get_logger().info("Simulation not complete. Wait until the next shot to place the target")
             return
@@ -106,22 +133,101 @@ class SimNode(Node):
             return
         self.target_xy = (x, y)
 
-    def update(self) -> None:
-        """Publish the current shot state once per simulation tick."""
-        # TODO: ball physics and collision handling + target checking
-        # the following code currently publishes the same position over and over
+    def start_shot(self, _request: Trigger.Request, response: Trigger.Response) -> Trigger.Response:
+        """
+        Start a shot with the configured release position and velocity
+
+        Parameters
+        ----------
+        _request: Trigger.Request
+            The message ROS delivers when /pingpong/run is called. Empty by default.
+        response: Trigger.Response
+            A blank reply supplied by ROS. This function populates its success flag
+            and message.
+        
+        Returns
+        -------
+        Trigger.Response
+            Result of the call
+        """
+        if self.stage != SimStage.CHOOSING:
+            response.success = False
+            response.message = "A shot is already running."
+            return response
+
+        self.ball = Ball(np.array(self.release_position), np.array(self.release_velocity))
+        self.previous_paddle = None
+        self.stage = SimStage.INCOMING
+
+        # let the caller know the shot started
+        response.success = True
+        response.message = "Shot started."
+        return response
+
+    def update(self, paddle_front_msg, paddle_back_msg) -> None:
+        # simulation must be configured to do any physics
+        front_face = Paddle(
+            center=p_from_Point(paddle_front_msg.pose.position),
+            normal=R_from_Quaternion(paddle_front_msg.pose.orientation)[:, 2],
+            velocity=p_from_Vector3(paddle_front_msg.twist.linear),
+            omega=p_from_Vector3(paddle_front_msg.twist.angular),
+        )
+        back_face = Paddle(
+            center=p_from_Point(paddle_back_msg.pose.position),
+            normal=R_from_Quaternion(paddle_back_msg.pose.orientation)[:, 2],
+            velocity=p_from_Vector3(paddle_back_msg.twist.linear),
+            omega=p_from_Vector3(paddle_back_msg.twist.angular),
+        )
+        if self.stage != SimStage.CHOOSING and self.previous_paddle is not None:
+            previous_front, previous_back = self.previous_paddle # grab previous face
+
+            # intervals we'll look over for a collision
+            face_intervals = (
+                (previous_front, front_face),
+                (previous_back, back_face)
+            )
+
+            # advance physics, checking for contact
+            if self.stage == SimStage.INCOMING:
+                step = step_ball(self.ball, self.dt, face_intervals)
+            else:
+                step = step_ball(self.ball, self.dt, ()) # no paddle to detect on return stroke
+
+            if step.contact_surface == "paddle":
+                self.stage = SimStage.RETURNING
+                self.get_logger().info(f"Paddle contact detected")
+
+                # advance the ball for the remainder of the interval 
+                step = step_ball(step.ball, self.dt - step.elapsed)
+            
+            # update state
+            self.ball = step.ball
+            
+
+            if step.contact_surface is not None:
+                if self.stage == SimStage.RETURNING and step.contact_surface == "table":
+                    target_error = np.linalg.norm(self.ball.p[:2] - self.target_xy)
+                    result = "Target hit" if target_error <= TARGET_RADIUS else "Target missed"
+                    self.get_logger().info(f"{result}. Landing was {target_error:.3f} m from target center.")
+                else:
+                    self.get_logger().info(f"Shot missed. Ball hit the {step.contact_surface}.")
+                self.stage = SimStage.CHOOSING
+
         ball = self.ball_marker.pose.position
-        ball.x, ball.y, ball.z = self.ball_position
+        ball.x, ball.y, ball.z = self.ball.p
+        
+        self.previous_paddle = (front_face, back_face)
         target = self.target_marker.pose.position
         target.x, target.y = self.target_xy
 
-        stamp = self.get_clock().now().to_msg()
+        ############################################
+        # publish update
+        stamp = paddle_front_msg.header.stamp
         for marker in self.scene.markers:
             marker.header.stamp = stamp
         self.scene_pub.publish(self.scene)
-
+        
     def shutdown(self):
-        self.timer.destroy()
         self.destroy_node()
 
 
