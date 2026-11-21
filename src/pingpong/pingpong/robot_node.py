@@ -1,17 +1,17 @@
 '''robot_node.py
+    
     This node controls the pose of the 7DOF Franka Panda with a paddle attachment
     (`urdf/panda_paddle.urdf.xacro).
 
-    Node:       /trajectory
-    Publish:    /joint_states       sensor_msgs/JointState
-                    commanded positions and velocities of the arm joints
-                /pose               geometry_msgs.msg/PoseStamped
-                    position of the front face center and orientation of paddle_front_face
-                /twist              geometry_msgs.msg/TwistStamped
-                    linear velocity of the front face center and angular velocity of the paddle
-                /pingpong/paddle/front, /pingpong/paddle/back
-                    pingpong_interfaces/msg/PaddleFaceState for each face in panda_link0
-                    both samples share a timestamp, and each face's +Z points out of the paddle
+    Node:       /robot
+
+    Publish:    /joint_states           sensor_msgs/JointState
+                    commanded joint positions and velocities
+                /pingpong/paddle/front  pingpong_interfaces/msg/PaddleFaceState
+                /pingpong/paddle/back   pingpong_interfaces/msg/PaddleFaceState
+                    Header, pose and twist for each paddle face center
+                /tf                     /tf2_msgs/msg/TFMessage
+                    'desired' frame visualization in RViz
 '''
 
 import rclpy
@@ -31,7 +31,7 @@ import utils.TrajectoryUtils as tu
 
 from .KinematicChain import KinematicChain
 
-class TrajectoryNode(Node):
+class RobotNode(Node):
 
     def __init__(self, name, future):
         # init the node and store the future object (to end)
@@ -55,11 +55,9 @@ class TrajectoryNode(Node):
         # add publishers to send joint and task commands. Also add a TF 
         # broadcaster so the desired pose appears in RVIZ
         self.pubjoint = self.create_publisher(JointState, '/joint_states', 10)
-        self.pubpose  = self.create_publisher(PoseStamped, '/pose', 10)
-        self.pubtwist = self.create_publisher(TwistStamped, '/twist', 10)
         self.pub_front = self.create_publisher(PaddleFaceState, '/pingpong/paddle/front', 10)
         self.pub_back = self.create_publisher(PaddleFaceState, '/pingpong/paddle/back', 10)
-        self.tfbroad  = tf2_ros.TransformBroadcaster(self)
+        self.tfbroad = tf2_ros.TransformBroadcaster(self)
 
         # wait for a connection to ensure we don't start until full system ready
         self.get_logger().info("Waiting for a /joint_states subscriber...")
@@ -125,9 +123,7 @@ class TrajectoryNode(Node):
         )
         self.pub_front.publish(front)
         self.pub_back.publish(back)
-        # Keep the front pose and twist available to the course plotting tools.
-        self.pubpose.publish(PoseStamped(header=header, pose=front.pose))
-        self.pubtwist.publish(TwistStamped(header=header, twist=front.twist))
+        
         # this will show a specified "target" orientation in RViz and is illustrated by 
         # adding a small delta to the supplied position / rotation
         self.tfbroad.sendTransform(TransformStamped(
@@ -146,7 +142,7 @@ def main(args=None):
     future = Future()
 
     # Initialize the trajectory generator node.
-    trajectory = TrajectoryNode('trajectory', future)
+    trajectory = RobotNode('robot', future)
 
     # Spin, meaning keep running (taking care of the timer callbacks
     # and message passing), until interrupted or the trajectory is
