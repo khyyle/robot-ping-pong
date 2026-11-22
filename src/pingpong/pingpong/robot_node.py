@@ -4,6 +4,8 @@
     (`urdf/panda_paddle.urdf.xacro).
 
     Node:       /robot
+    Service:    /pingpong/start_stroke  pingpong_interfaces/srv/StartStroke
+                    plan a stroke and start at home on the next paddle sample
 
     Publish:    /joint_states           sensor_msgs/JointState
                     commanded joint positions and velocities
@@ -14,22 +16,27 @@
                     'desired' frame visualization in RViz
 '''
 
-import rclpy
-import numpy as np
-import tf2_ros
-
 from asyncio import Future
-from rclpy.node import Node
-from geometry_msgs.msg import PoseStamped, TwistStamped
+
 from geometry_msgs.msg import TransformStamped
+import numpy as np
 from pingpong_interfaces.msg import PaddleFaceState
+from pingpong_interfaces.srv import StartStroke
+import rclpy
+from rclpy.duration import Duration
+from rclpy.node import Node
 from sensor_msgs.msg import JointState
 from std_msgs.msg import Header
-
+import tf2_ros
 import utils.TransformHelpers as th
-import utils.TrajectoryUtils as tu
+from utils.TrajectoryUtils import spline
 
 from .KinematicChain import KinematicChain
+from .simulation.physics import Ball
+
+
+RECOVERY_TIME = 0.55  # impact to rest at home (s)
+
 
 class RobotNode(Node):
 
@@ -39,8 +46,6 @@ class RobotNode(Node):
         self.future = future
 
         #####################################################################
-        # TODO: initialize trajectory data
-        
         # these match the joints declared in `franka_description/robots/panda_arm.urdf`
         self.joint_names = [f"panda_joint{i}" for i in range(1, 8)]
         self.n_joints = len(self.joint_names)
@@ -48,7 +53,8 @@ class RobotNode(Node):
         self.front_chain = KinematicChain(self, "panda_link0", "paddle_front_face", self.joint_names)
         self.back_chain = KinematicChain(self, "panda_link0", "paddle_back_face", self.joint_names)
         
-        self.q_home = np.array([0.0, -0.65, 0.0, -2.15, 0.0, 1.5, 0.78]) # manually tested home configuration
+        self.q_0 = np.array([0.0, -0.65, 0.0, -2.15, 0.0, 1.5, 0.78]) # manually tested home configuration
+        self.t_h: float | None = None                                 # time of contact
 
         #####################################################################
         # Setup node logistics
@@ -61,14 +67,14 @@ class RobotNode(Node):
 
         # wait for a connection to ensure we don't start until full system ready
         self.get_logger().info("Waiting for a /joint_states subscriber...")
-        while(not self.count_subscribers('/joint_states')):
+        while not self.count_subscribers('/joint_states'):
             pass
 
-        # Set up the timer to update at 100Hz, with (t=0) occuring in
-        # the first update cycle (dt) from now.
-        self.dt = 0.01                       # 100Hz.
-        self.t = -self.dt                    # Seconds since start
-        self.now = self.get_clock().now()    # ROS time since 1970
+        # Set up the timer to update at 100Hz, with t=0 on the first update.
+        self.dt = 0.01                       # 100Hz
+        self.t = -self.dt                    # Seconds since start (reset for each shot)
+        self.now = self.get_clock().now()    # ROS time for message headers
+        self.create_service(StartStroke, '/pingpong/start_stroke', self.start_stroke)
         self.timer = self.create_timer(self.dt, self.update)
         self.get_logger().info("Running with dt of %f seconds (%fHz)" %
                                (self.dt, 1/self.dt))
@@ -80,21 +86,39 @@ class RobotNode(Node):
         self.destroy_node()
 
     
-    def update(self):
-        """
-        TODO: send a new joint command every time step. for now, this function sets the 
-        pose to a specified home orientation. In the future, this function will need to 
-        coordinate with a simulation node and trajectory planning utilities to execute
-        a proper stroke
-        """
-
-        self.t = self.t + self.dt
-        self.now = self.now + rclpy.time.Duration(seconds=self.dt)
-
+    def start_stroke(self, request: StartStroke.Request,
+                     response: StartStroke.Response) -> StartStroke.Response:
+        """Start the planned stroke at rest on the next published sample."""
+        ball = Ball(th.p_from_Point(request.ball_position),
+                    th.p_from_Vector3(request.ball_velocity))
         
+        # TODO: plan the stroke
+        try: 
+            self.t_h, self.q_h, self.q_hdot = None, np.zeros(7), np.zeros(7)
+        except ValueError as exc:
+            response.message = str(exc)
+            return response
 
-        qc = self.q_home                # constant pose (for now)
-        qcdot = np.zeros(self.n_joints) # no movement (for now) 
+        # Start the stroke on the next paddle sample and tell the sim to release the ball on that sample.
+        self.t = -self.dt
+        response.release_stamp = (self.now + Duration(seconds=self.dt)).to_msg()
+        response.success = True
+        return response
+
+    def update(self) -> None:
+        self.t += self.dt
+        self.now += Duration(seconds=self.dt)
+        rest = np.zeros_like(self.q_0)
+        
+        if self.t_h is None or self.t >= self.t_h + RECOVERY_TIME:
+            # stay in home position
+            qc, qcdot = self.q_0, rest
+        elif self.t <= self.t_h:
+            # TODO: execute the shot trajectory
+            qc, qcdot = self.q_0, rest
+        else:
+            # return from hitting position to home position
+            qc, qcdot = spline(self.t - self.t_h, RECOVERY_TIME, self.q_h, self.q_0, self.q_hdot, rest)
 
         # scaffold to populate pose, twist and transform nodes
         pd, Rd, Jv, Jw = self.front_chain.fkin(qc)
@@ -141,22 +165,22 @@ def main(args=None):
     # Create a future object to signal when the trajectory ends.
     future = Future()
 
-    # Initialize the trajectory generator node.
-    trajectory = RobotNode('robot', future)
+    # Initialize the node
+    robot_node = RobotNode('robot', future)
 
     # Spin, meaning keep running (taking care of the timer callbacks
     # and message passing), until interrupted or the trajectory is
     # complete (as signaled by the future object).
-    rclpy.spin_until_future_complete(trajectory, future)
+    rclpy.spin_until_future_complete(robot_node, future)
 
     # Report the reason for shutting down.
     if future.done():
-        trajectory.get_logger().info("Stopping: " + future.result())
+        robot_node.get_logger().info("Stopping: " + future.result())
     else:
-        trajectory.get_logger().info("Stopping: Interrupted")
+        robot_node.get_logger().info("Stopping: Interrupted")
 
     # Shutdown the node and ROS.
-    trajectory.shutdown()
+    robot_node.shutdown()
     rclpy.shutdown()
 
 if __name__ == "__main__":
