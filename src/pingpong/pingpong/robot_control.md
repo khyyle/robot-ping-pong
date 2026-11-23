@@ -134,7 +134,7 @@ J(\mathbf q_h)\dot{\mathbf q}_h = \dot{\mathbf x}_d(t_h)
 \boxed{\dot{\mathbf q}_h = J(\mathbf q_h)^\dagger \dot{\mathbf x}_d(t_h).}
 $$
 
-We can finally define the joint trajectory via a cubic function with the following endpoint conditions.
+We can finally define the joint trajectory via a quintic function with the following endpoint conditions.
 
 $$
 \begin{aligned}
@@ -143,4 +143,7 @@ $$
 \end{aligned}
 $$
 
+We set $\ddot{\mathbf q}_c(0) = \ddot{\mathbf q}_c(t_h) = 0$. The recovery uses
+another quintic from the impact state to rest at home, with zero acceleration at
+both ends. Position, velocity, and acceleration then match at each segment boundary.
 

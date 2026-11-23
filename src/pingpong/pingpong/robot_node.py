@@ -29,7 +29,7 @@ from sensor_msgs.msg import JointState
 from std_msgs.msg import Header
 import tf2_ros
 import utils.TransformHelpers as th
-from utils.TrajectoryUtils import spline
+from utils.TrajectoryUtils import spline5
 
 from .KinematicChain import KinematicChain
 from .simulation.physics import Ball
@@ -122,11 +122,14 @@ class RobotNode(Node):
             # stay in home position
             qc, qcdot = self.q_0, rest
         elif self.t <= self.t_h:
-            # cubic in joint space: at rest at home -> impact configuration and velocity
-            qc, qcdot = spline(self.t, self.t_h, self.q_0, self.q_h, rest, self.q_hdot)
+            # Zero acceleration at home and impact keeps the segments smooth at the joins.
+            qc, qcdot = spline5(
+                self.t, self.t_h, self.q_0, self.q_h, rest, self.q_hdot, rest, rest)
         else:
             # return from hitting position to home position
-            qc, qcdot = spline(self.t - self.t_h, RECOVERY_TIME, self.q_h, self.q_0, self.q_hdot, rest)
+            qc, qcdot = spline5(
+                self.t - self.t_h, RECOVERY_TIME, self.q_h, self.q_0,
+                self.q_hdot, rest, rest, rest)
 
         # scaffold to populate pose, twist and transform nodes
         pd, Rd, Jv, Jw = self.front_chain.fkin(qc)
