@@ -37,6 +37,7 @@ from .stroke import plan_stroke
 
 
 RECOVERY_TIME = 0.55  # impact to rest at home (s)
+RELEASE_LEAD = 0.20   # time between the stroke request and ball release (s)
 
 
 class RobotNode(Node):
@@ -93,16 +94,22 @@ class RobotNode(Node):
         ball = Ball(th.p_from_Point(request.ball_position),
                     th.p_from_Vector3(request.ball_velocity))
         
-        # TODO: plan the stroke
-        try: 
-            self.t_h, self.q_h, self.q_hdot = None, np.zeros(7), np.zeros(7)
+        try:
+            self.t_h, self.q_h, self.q_hdot = plan_stroke(
+                ball, th.p_from_Point(request.target), self.q_0,
+                self.front_chain, self.back_chain)
         except ValueError as exc:
+            self.t_h = None
+            self.get_logger().warning(f"Stroke planning failed: {exc}")
             response.message = str(exc)
             return response
 
-        # Start the stroke on the next paddle sample and tell the sim to release the ball on that sample.
-        self.t = -self.dt
-        response.release_stamp = (self.now + Duration(seconds=self.dt)).to_msg()
+        # Schedule the release RELEASE_LEAD seconds ahead (held at home until then) so the
+        # sim has received this reply before the release sample is published. Releasing
+        # on the very next sample let the sim start the ball late, after the swing began.
+        lead = round(RELEASE_LEAD / self.dt) * self.dt
+        self.t = -lead - self.dt
+        response.release_stamp = (self.now + Duration(seconds=lead + self.dt)).to_msg()
         response.success = True
         return response
 
@@ -111,12 +118,12 @@ class RobotNode(Node):
         self.now += Duration(seconds=self.dt)
         rest = np.zeros_like(self.q_0)
         
-        if self.t_h is None or self.t >= self.t_h + RECOVERY_TIME:
+        if self.t_h is None or self.t < 0 or self.t >= self.t_h + RECOVERY_TIME:
             # stay in home position
             qc, qcdot = self.q_0, rest
         elif self.t <= self.t_h:
-            # TODO: execute the shot trajectory
-            qc, qcdot = self.q_0, rest
+            # cubic in joint space: at rest at home -> impact configuration and velocity
+            qc, qcdot = spline(self.t, self.t_h, self.q_0, self.q_h, rest, self.q_hdot)
         else:
             # return from hitting position to home position
             qc, qcdot = spline(self.t - self.t_h, RECOVERY_TIME, self.q_h, self.q_0, self.q_hdot, rest)
