@@ -118,7 +118,9 @@ $$
 \qquad \dot{\mathbf x}_d(t_h) = \begin{bmatrix} \mathbf v_\text{paddle} \\ 0 \\ 0 \end{bmatrix}.
 $$
 
-We can use Newton-Raphson to find $\mathbf q_h$ starting at $\mathbf q^{(0)} = \mathbf q_0$. At each iteration, tilt the current face orientation just enough to align its normal with $\mathbf n_p$. Stack the face-center position error and the two in-plane components of the rotation matrix error $e_R(R_d, R_i)$ to get $e_i$.
+We can use Newton-Raphson to find $\mathbf q_h$ starting at $\mathbf q^{(0)} = \mathbf q_0$. At iteration $i$, use the current normal $\mathbf n_i = R_i\hat z$ in place of $\mathbf n_0$ in the axis-angle formula above. If $Q_i$ is that tilt rotation, the desired face orientation is $R_d = Q_i R_i$. Its Z axis is $R_d\hat z = Q_i\mathbf n_i = \mathbf n_p$. The desired normal $\mathbf n_p$ stays fixed throughout the solve.
+
+Stack the face-center position error and the two in-plane components of the rotation matrix error $e_R(R_d, R_i)$ to get $e_i$.
 
 $$
 \mathbf q^{(i+1)} = \mathbf q^{(i)} + c J(\mathbf q^{(i)})^\dagger e_i, \qquad 0 < c \leq 1.

@@ -15,27 +15,15 @@ IK_MAX_ITERS = 200
 IK_STEP = 1.0         # Newton-Raphson step scale c, 0 < c <= 1
 
 
-def _align_normal(R: np.ndarray, n_d: np.ndarray) -> np.ndarray:
-    """Return the smallest rotation of R whose z axis (face normal) points along n_d."""
+def _orientation_for_normal(R: np.ndarray, n_p: np.ndarray) -> np.ndarray:
+    """Tilt the current paddle frame toward the desired face normal without adding twist."""
     n = R[:, 2]
-    axis = np.cross(n, n_d)
-    s = np.linalg.norm(axis)
-    if s < 1e-12:
+    axis = np.cross(n, n_p)
+    sin_theta = np.linalg.norm(axis)
+    if sin_theta < 1e-12:
         return R
-    return Rotn(axis / s, np.arctan2(s, n @ n_d)) @ R
-
-
-def _task(chain: KinematicChain, q: np.ndarray, p_d: np.ndarray, n_d: np.ndarray):
-    """
-    5-DOF task error and Jacobian for a face-center position and normal direction.
-
-    The two orientation rows are the x/y components in the paddle face frame, so
-    spin about the face normal (paddle z) is left free.
-    """
-    p, R, Jv, Jw = chain.fkin(q)
-    e = np.concatenate([ep(p_d, p), (R.T @ eR(_align_normal(R, n_d), R))[:2]])
-    J = np.vstack([Jv, (R.T @ Jw)[:2]])
-    return e, J
+    theta = np.arctan2(sin_theta, n @ n_p)
+    return Rotn(axis / sin_theta, theta) @ R
 
 
 def plan_stroke(ball: Ball, target_pos: np.ndarray, q_0: np.ndarray,
@@ -70,11 +58,10 @@ def plan_stroke(ball: Ball, target_pos: np.ndarray, q_0: np.ndarray,
         If no feasible shot exists (ex: ball out of robot workspace)
     """
     # 1. when and where the ball crosses the hitting plane
-    if abs(ball.v[0]) < 1e-9:
-        raise ValueError("Ball has no x velocity, so it never reaches the hitting plane.")
-    t_h = (HIT_PLANE_X - ball.p[0]) / ball.v[0]
-    if t_h <= 0:
-        raise ValueError("Ball is moving away from the hitting plane.")
+    dx = HIT_PLANE_X - ball.p[0]
+    if dx * ball.v[0] <= 0:
+        raise ValueError("The ball is not traveling towards the hitting plane.")
+    t_h = dx / ball.v[0]
     p_h = ball.p + ball.v * t_h + 0.5 * GRAVITY * t_h**2
     v_in = ball.v + GRAVITY * t_h
 
@@ -86,7 +73,8 @@ def plan_stroke(ball: Ball, target_pos: np.ndarray, q_0: np.ndarray,
     dv = v_out - v_in
     dv_norm = np.linalg.norm(dv)
     if dv_norm < 1e-9:
-        raise ValueError("Ball already has the outgoing velocity; nothing to hit.")
+        # the ball is already going to hit the target with its current trajectory
+        return t_h, q_0.copy(), np.zeros_like(q_0)
     n_p = dv / dv_norm
     p_paddle = p_h - BALL_RADIUS * n_p
     v_paddle = (v_in @ n_p + dv_norm / (1 + PADDLE_RESTITUTION)) * n_p
@@ -97,7 +85,14 @@ def plan_stroke(ball: Ball, target_pos: np.ndarray, q_0: np.ndarray,
     # 5. Newton-Raphson for the impact configuration
     q = np.array(q_0, dtype=float)
     for _ in range(IK_MAX_ITERS):
-        e, J = _task(chain, q, p_paddle, n_p)
+        p, R, Jv, Jw = chain.fkin(q)
+        R_d = _orientation_for_normal(R, n_p)
+        
+        pos_err = ep(p_paddle, p)
+        rot_err = (R.T @ eR(R_d, R))[:2] # tilt about paddle Z-axis is free
+        e = np.concatenate([pos_err, rot_err])
+        J = np.vstack([Jv, (R.T @ Jw)[:2]])
+
         if np.linalg.norm(e) < IK_TOLERANCE:
             break
         q = q + IK_STEP * np.linalg.pinv(J) @ e
