@@ -15,6 +15,14 @@ source install/setup.zsh
 ros2 launch pingpong sim.launch.py
 ```
 
+In RViz, select **Interact**. Drag the white ball across the table to choose its
+release position. Drag the cyan arrow tip to set the direction and speed. Both
+have a vertical handle for height. The GUI shows the release velocity components
+in the robot base frame and their total speed as you drag. A 20 cm arrow
+represents 1 m/s. Drag the orange target anywhere it fits on the opponent's
+half, then click **Run shot**.
+The same setup returns after the shot.
+
 ## Visualizing any URDF
 
 URDF visualization normally needs three processes running in parallel:

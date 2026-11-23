@@ -65,7 +65,7 @@ $$
 
 ### Joint Trajectory
 
-We want to find the joint position $\mathbf q_h$ and velocity $\dot{\mathbf q}_h$ at impact. For any joint configuration $\mathbf q$, $x(\mathbf q)$ gives the paddle face's center and outward normal. Our task is 5 DOF: 3 for the face center, and two for the paddle normal. Let $\theta_1,\theta_2$ be the tilt and pan of the normal vector in the world frame.
+We want to find the joint position $\mathbf q_h$ and velocity $\dot{\mathbf q}_h$ at impact. For any joint configuration $\mathbf q$, $x(\mathbf q)$ gives the paddle face's center and outward normal. Our task is 5 DOF: 3 for the face center, and 2 for the paddle normal. Let $\theta_1,\theta_2$ be the tilt and pan of the normal vector in the world frame.
 
 At $t_h$, the configuration $\mathbf q_h$ must reach the desired face center and pointing direction,
 
@@ -118,7 +118,7 @@ $$
 \qquad \dot{\mathbf x}_d(t_h) = \begin{bmatrix} \mathbf v_\text{paddle} \\ 0 \\ 0 \end{bmatrix}.
 $$
 
-We can use Newton-Raphson to find $\mathbf q_h$ starting at $\mathbf q^{(0)} = \mathbf q_0$. At each iteration, tilt the current face orientation just enough to align its normal with $\mathbf n_p$. Stack the face-center position error and the two in-plane components of the course's $e_R$ for that tilt to get $e_i$.
+We can use Newton-Raphson to find $\mathbf q_h$ starting at $\mathbf q^{(0)} = \mathbf q_0$. At each iteration, tilt the current face orientation just enough to align its normal with $\mathbf n_p$. Stack the face-center position error and the two in-plane components of the rotation matrix error $e_R(R_d, R_i)$ to get $e_i$.
 
 $$
 \mathbf q^{(i+1)} = \mathbf q^{(i)} + c J(\mathbf q^{(i)})^\dagger e_i, \qquad 0 < c \leq 1.

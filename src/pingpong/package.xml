@@ -19,6 +19,7 @@
   <depend>geometry_msgs</depend>
   <exec_depend>pingpong_interfaces</exec_depend>
   <depend>visualization_msgs</depend>
+  <exec_depend>interactive_markers</exec_depend>
   <depend>std_msgs</depend>
   <depend>std_srvs</depend>
   <exec_depend>python3-pyqt5</exec_depend>
