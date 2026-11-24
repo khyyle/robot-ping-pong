@@ -51,7 +51,7 @@ class ShotGUI(Node):
         self.pending_shot = None
         self.reply_timer = QTimer(self.window)
         self.reply_timer.setSingleShot(True)
-        self.reply_timer.setInterval(3000)  # The simulator allows two seconds for planning.
+        self.reply_timer.setInterval(3000)
         self.reply_timer.timeout.connect(lambda: self.finish_shot('No reply from simulator.'))
 
         layout = QVBoxLayout(self.window)

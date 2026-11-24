@@ -1,8 +1,0 @@
-geometry_msgs/Point ball_position
-geometry_msgs/Vector3 ball_velocity
-geometry_msgs/Point target
----
-bool success
-string message
-# Stamp of the paddle sample at release, with the robot at rest at home.
-builtin_interfaces/Time release_stamp

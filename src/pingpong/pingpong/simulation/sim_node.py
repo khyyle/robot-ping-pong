@@ -1,21 +1,15 @@
 """sim_node.py
 
-    This node simulates one ping-pong shot at a time, managing the physics and scene.
-
+    This node simulates one ping-pong shot at a time. Every dt seconds, the sim updates
+    the robot (robot.py), steps ball physics, and updates the scene (shot_scene) RViz.
+    
     Node:           /sim
     
     Service server: /pingpong/run           std_srvs/srv/Trigger
                     Start a shot with the current feed and target
-
-    Subscribe:      /pingpong/paddle/front  pingpong_interfaces/msg/PaddleFaceState
-                    /pingpong/paddle/back   pingpong_interfaces/msg/PaddleFaceState
-                        paddle faces used to detect and resolve ball contact
                     
     Publish:        /pingpong/shot_result   std_msgs/msg/String
                         Shot outcome.
-                    
-                    This node uses ShotScene (see shot_scene.py) to publish
-                    markers/interactive markers for the simulation.
 """
 
 from enum import Enum
@@ -23,18 +17,11 @@ from asyncio import Future
 
 import numpy as np
 import rclpy
-from message_filters import Subscriber, TimeSynchronizer
-from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.node import Node
-from rclpy.time import Time
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
-from utils.TransformHelpers import (
-    p_from_Point, p_from_Vector3, Point_from_p, R_from_Quaternion, Vector3_from_v,
-)
 
-from pingpong_interfaces.msg import PaddleFaceState
-from pingpong_interfaces.srv import StartStroke
+from ..robot import Robot
 from .physics import Ball, Paddle, step_ball
 from .environment import TARGET_RADIUS
 from .shot_scene import ShotScene
@@ -64,27 +51,22 @@ class SimNode(Node):
         
         self.stage = SimStage.CHOOSING
         
+        self.robot = Robot(self)
         self.scene = ShotScene(self)
         
         self.ball: Ball  # Set at release and advanced during flight.
 
         # so we can detect collisions over an update interval
-        self.previous_paddle: tuple[Paddle, Paddle] | None = None
-        self.previous_stamp: Time | None = None
-        self.release_stamp: Time | None = None
+        self.previous_paddle: tuple[Paddle, Paddle]
+        self.stroke_time = 0.0  # seconds since release
 
         self.shot_result_pub = self.create_publisher(String, "/pingpong/shot_result", 1)
         self.create_service(Trigger, "/pingpong/run", self.start_shot)
-        self.stroke_client = self.create_client(StartStroke, '/pingpong/start_stroke',
-                                                callback_group=MutuallyExclusiveCallbackGroup())
+        self.dt = 0.01  # 100 Hz
+        self.timer = self.create_timer(self.dt, self.update)
 
-        paddle_front = Subscriber(self, PaddleFaceState, "/pingpong/paddle/front")
-        paddle_back = Subscriber(self, PaddleFaceState, "/pingpong/paddle/back")
-        self.paddle_sync = TimeSynchronizer([paddle_front, paddle_back], queue_size=10)
-        self.paddle_sync.registerCallback(self.update)
-
-    async def start_shot(self, _request: Trigger.Request,
-                         response: Trigger.Response) -> Trigger.Response:
+    def start_shot(self, _request: Trigger.Request,
+                   response: Trigger.Response) -> Trigger.Response:
         """
         Start a shot with the configured release position and velocity.
 
@@ -107,33 +89,21 @@ class SimNode(Node):
             response.message = "A shot is already running."
             return response
 
-        if self.previous_paddle is None or not self.stroke_client.service_is_ready():
-            response.message = 'Waiting for the robot to be ready.'
-            return response
-
         release = self.scene.release
         shot = Ball(release.p.copy(), release.v.copy())
-        request = StartStroke.Request(
-            ball_position=Point_from_p(shot.p),
-            ball_velocity=Vector3_from_v(shot.v),
-            target=Point_from_p(self.scene.target),
-        )
-        pending = self.stroke_client.call_async(request)
-        timeout = self.create_timer(2.0, pending.cancel,
-                                    callback_group=self.stroke_client.callback_group)
         try:
-            stroke = await pending
-        finally:
-            self.destroy_timer(timeout)
-        if stroke is None or not stroke.success:
-            response.message = stroke.message if stroke is not None else 'Robot did not reply.'
+            self.robot.plan_stroke(shot, self.scene.target)
+        except ValueError as exc:
+            self.get_logger().warning(f"Stroke planning failed: {exc}")
+            response.success = False
+            response.message = str(exc)
             return response
 
+        # The first tick needs the paddle at both ends of the interval [0, dt].
+        self.stroke_time = 0.0
+        self.previous_paddle = self.robot.update(self.stroke_time)
         self.ball = shot
         self.scene.start_flight(shot.p)
-        self.release_stamp = Time.from_msg(stroke.release_stamp)
-        self.previous_paddle = None
-        self.previous_stamp = None
         self.stage = SimStage.INCOMING
 
         # let the caller know the shot started
@@ -141,42 +111,22 @@ class SimNode(Node):
         response.message = "Shot started."
         return response
 
-    def update(self, paddle_front_msg: PaddleFaceState, paddle_back_msg: PaddleFaceState) -> None:
-        stamp = Time.from_msg(paddle_front_msg.header.stamp)
+    def update(self) -> None:
+        # Keep sampling the robot through its recovery even if the ball has landed.
+        dt = self.dt
+        self.stroke_time += dt
+        front_face, back_face = self.robot.update(self.stroke_time)
 
-        # ignore paddle poses published before this shot's release time
-        if self.release_stamp is not None and stamp < self.release_stamp:
-            return  
-
-        front_face = Paddle(
-            center=p_from_Point(paddle_front_msg.pose.position),
-            normal=R_from_Quaternion(paddle_front_msg.pose.orientation)[:, 2],
-            velocity=p_from_Vector3(paddle_front_msg.twist.linear),
-            omega=p_from_Vector3(paddle_front_msg.twist.angular),
-        )
-        back_face = Paddle(
-            center=p_from_Point(paddle_back_msg.pose.position),
-            normal=R_from_Quaternion(paddle_back_msg.pose.orientation)[:, 2],
-            velocity=p_from_Vector3(paddle_back_msg.twist.linear),
-            omega=p_from_Vector3(paddle_back_msg.twist.angular),
-        )
-
-        if self.stage != SimStage.CHOOSING and self.previous_paddle is not None:
-            
-            # compute the time advanced by looking at the robot_node's messages
-            # this avoids the need to maintain duplicate a timer here
-            dt = (stamp - self.previous_stamp).nanoseconds * 1e-9
-            previous_front, previous_back = self.previous_paddle # grab previous face
-
-            # intervals we'll look over for a collision
-            face_intervals = (
-                (previous_front, front_face),
-                (previous_back, back_face)
-            )
-
-            # advance physics, checking for contact
+        if self.stage != SimStage.CHOOSING:
             if self.stage == SimStage.INCOMING:
+                previous_front, previous_back = self.previous_paddle
+                # intervals we'll look over for a collision
+                face_intervals = (
+                    (previous_front, front_face),
+                    (previous_back, back_face)
+                )
                 step = step_ball(self.ball, dt, face_intervals)
+                self.previous_paddle = (front_face, back_face)
             else:
                 step = step_ball(self.ball, dt)  # no paddle to detect on return stroke
 
@@ -203,15 +153,11 @@ class SimNode(Node):
             else:
                 self.scene.show_ball(self.ball.p)
 
-        self.previous_paddle = (front_face, back_face)
-        self.previous_stamp = stamp
-
     def finish_shot(self, result: str) -> None:
         """Report the final contact and reset the ball for the next run."""
         self.get_logger().info(result)
         self.shot_result_pub.publish(String(data=result))
         self.stage = SimStage.CHOOSING
-        self.release_stamp = None
         self.scene.enable_shot_editing()
 
     def shutdown(self) -> None:

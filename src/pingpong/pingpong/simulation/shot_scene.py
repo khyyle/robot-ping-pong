@@ -4,8 +4,6 @@
     The ball and targets are InteractiveMarker that can be dragged to re-position.
     The ball additionally has an interactive arrow that can be dragged to change
     its initial velocity vector. 
-    
-    ShotScene provides its services through the node passed to its constructor.
 
     Publish:    /pingpong/scene     visualization_msgs/msg/MarkerArray
                     Table, net, and release velocity arrow
