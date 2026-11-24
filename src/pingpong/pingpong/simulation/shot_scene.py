@@ -1,12 +1,12 @@
 """shot_scene.py
     
     Displays the ping-pong table, net, ball, and landing target in RViz.
-    The ball and targets are InteractiveMarker that can be dragged to re-position.
+    Between shots, the ball and target are interactive markers that can be dragged to re-position.
     The ball additionally has an interactive arrow that can be dragged to change
     its initial velocity vector. 
 
     Publish:    /pingpong/scene     visualization_msgs/msg/MarkerArray
-                    Table, net, and release velocity arrow
+                    Table, net, release velocity arrow, and the ball and target during flight
                 /pingpong/release_velocity  geometry_msgs/msg/Vector3
                     Selected release velocity in panda_link0 (m/s)
     Interactive marker server namespace: /pingpong/scene
@@ -74,69 +74,35 @@ class ShotScene:
         net.scale = Vector3(x=0.006, y=TABLE.width + 2 * NET_OVERHANG, z=NET_HEIGHT)
         net.color = ColorRGBA(r=0.85, g=0.85, b=0.85, a=0.65)
 
-        # Point each control's local X axis upward so its drag plane is parallel to the table.
-        z_axis_orientation = Quaternion_from_R(Roty(-np.pi / 2))
-
-        ### interactive ping pong ball
+        # ping pong ball
         ball_diameter = 2 * BALL_RADIUS
-        self._ball = InteractiveMarker(name='ball', scale=3 * ball_diameter)
-        self._ball.header.frame_id = FRAME_ID
-        ball_shape = Marker(
-            type=Marker.SPHERE, scale=Vector3(x=ball_diameter, y=ball_diameter, z=ball_diameter),
+        self._ball = Marker(
+            ns='ball', type=Marker.SPHERE, scale=Vector3(x=ball_diameter, y=ball_diameter, z=ball_diameter),
             color=ColorRGBA(r=1.0, g=1.0, b=1.0, a=1.0),
         )
-        # enable planar movement on drag of the ball
-        self._ball.controls.append(InteractiveMarkerControl(
-            name='slide_xy', orientation=z_axis_orientation, orientation_mode=InteractiveMarkerControl.FIXED,
-            interaction_mode=InteractiveMarkerControl.MOVE_PLANE, always_visible=True, markers=[ball_shape],
-        ))
-        # enable z_axis movement via an independent lift handle
-        self._ball.controls.append(InteractiveMarkerControl(
-            name='lift_z', orientation=z_axis_orientation, orientation_mode=InteractiveMarkerControl.FIXED,
-            interaction_mode=InteractiveMarkerControl.MOVE_AXIS,
-        ))
 
-        ### interactive target marker
+        # target marker
         target_diameter = 2 * TARGET_RADIUS
-        self._target = InteractiveMarker(name='target', scale=3 * target_diameter)
-        self._target.header.frame_id = FRAME_ID
-        target_shape = Marker(
-            type=Marker.CYLINDER, scale=Vector3(x=target_diameter, y=target_diameter, z=TARGET_THICKNESS),
+        self._target = Marker(
+            ns='target', type=Marker.CYLINDER, scale=Vector3(x=target_diameter, y=target_diameter, z=TARGET_THICKNESS),
             color=ColorRGBA(r=1.0, g=0.65, b=0.10, a=1.0),
         )
-        # only enable planar control, since the target will stay on the table
-        self._target.controls.append(InteractiveMarkerControl(
-            name='slide_xy', orientation=z_axis_orientation, orientation_mode=InteractiveMarkerControl.FIXED,
-            interaction_mode=InteractiveMarkerControl.MOVE_PLANE, always_visible=True, markers=[target_shape],
-        ))
 
-        ### interactive ball velocity arrow
-        arrow_color = ColorRGBA(r=0.15, g=0.9, b=1.0, a=1.0)
-        self._tip = InteractiveMarker(name='velocity_tip', scale=3 * TIP_DIAMETER)
-        self._tip.header.frame_id = FRAME_ID
-        tip_shape = Marker(
-            type=Marker.SPHERE, scale=Vector3(x=TIP_DIAMETER, y=TIP_DIAMETER, z=TIP_DIAMETER),
-            color=arrow_color,
+        # velocity arrow tip marker
+        self._tip = Marker(
+            ns='velocity_tip', type=Marker.SPHERE, scale=Vector3(x=TIP_DIAMETER, y=TIP_DIAMETER, z=TIP_DIAMETER),
+            color=ColorRGBA(r=0.15, g=0.9, b=1.0, a=1.0),
         )
-
-        self._tip.controls.append(InteractiveMarkerControl(
-            name='slide_xy', orientation=z_axis_orientation, orientation_mode=InteractiveMarkerControl.FIXED,
-            interaction_mode=InteractiveMarkerControl.MOVE_PLANE, always_visible=True, markers=[tip_shape],
-        ))
-        self._tip.controls.append(InteractiveMarkerControl(
-            name='lift_z', orientation=z_axis_orientation, orientation_mode=InteractiveMarkerControl.FIXED,
-            interaction_mode=InteractiveMarkerControl.MOVE_AXIS,
-        ))
 
         self._arrow = Marker()
         self._arrow.ns = 'velocity'
         self._arrow.type = Marker.ARROW
         # (shaft diameter, head diameter, head length) (m)
         self._arrow.scale = Vector3(x=0.012, y=0.028, z=0.045)
-        self._arrow.color = arrow_color
+        self._arrow.color = self._tip.color
 
         # compile into a scene
-        self._scene = MarkerArray(markers=[tabletop, net, self._arrow])
+        self._scene = MarkerArray(markers=[tabletop, net, self._ball, self._target, self._arrow])
         for marker in self._scene.markers:
             marker.header.frame_id = FRAME_ID
 
@@ -153,16 +119,28 @@ class ShotScene:
         return self.release.p + VELOCITY_ARROW_SECONDS * self.release.v
 
     def enable_shot_editing(self) -> None:
-        # restore movement controls
-        ball_slide, ball_lift = self._ball.controls
-        ball_slide.interaction_mode = InteractiveMarkerControl.MOVE_PLANE
-        ball_lift.interaction_mode = InteractiveMarkerControl.MOVE_AXIS
-        self._target.controls[0].interaction_mode = InteractiveMarkerControl.MOVE_PLANE
+        self._ball.action = self._target.action = Marker.DELETE
 
+        # Point each control's local X axis upward so its drag plane is parallel to the table.
+        z_axis_orientation = Quaternion_from_R(Roty(-np.pi / 2))
+        
         for marker, position in ((self._ball, self.release.p), (self._tip, self._velocity_tip_position),
                                  (self._target, self.target)):
-            marker.pose.position = Point_from_p(position)
-            self._server.insert(marker, feedback_callback=self._move_handle,
+            handle = InteractiveMarker(name=marker.ns, scale=3 * marker.scale.x)
+            handle.header.frame_id = FRAME_ID
+            handle.pose.position = Point_from_p(position)
+            drag_surface = Marker(type=marker.type, scale=marker.scale, color=marker.color)
+            handle.controls.append(InteractiveMarkerControl(
+                name='slide_xy', orientation=z_axis_orientation, orientation_mode=InteractiveMarkerControl.FIXED,
+                interaction_mode=InteractiveMarkerControl.MOVE_PLANE, always_visible=True, markers=[drag_surface],
+            ))
+            # only enable planar control for the target, since it stays on the table
+            if marker is not self._target:
+                handle.controls.append(InteractiveMarkerControl(
+                    name='lift_z', orientation=z_axis_orientation, orientation_mode=InteractiveMarkerControl.FIXED,
+                    interaction_mode=InteractiveMarkerControl.MOVE_AXIS,
+                ))
+            self._server.insert(handle, feedback_callback=self._move_handle,
                                 feedback_type=InteractiveMarkerFeedback.POSE_UPDATE)
         self._server.applyChanges()
         self._publish_velocity_arrow()
@@ -180,54 +158,42 @@ class ShotScene:
         """movement logic for target, ball, and velocity arrow"""
         position = p_from_Point(feedback.pose.position)
 
-        if feedback.marker_name == self._target.name:
+        if feedback.marker_name == self._target.ns:
             if _can_place_target(*position[:2]):
                 self.target[:2] = position[:2]
-            self._server.setPose(self._target.name, Pose(position=Point_from_p(self.target)))
+            self._server.setPose(self._target.ns, Pose(position=Point_from_p(self.target)))
 
-        elif feedback.marker_name == self._ball.name:
+        elif feedback.marker_name == self._ball.ns:
             # prevent ball from going through the table or ground
             surface_z = TABLE.top_z if TABLE.contains_xy(*position[:2]) else FLOOR_Z
             position[2] = max(position[2], surface_z + BALL_RADIUS)
             
             self.release.p = position
-            self._server.setPose(self._ball.name, Pose(position=Point_from_p(self.release.p)))
+            self._server.setPose(self._ball.ns, Pose(position=Point_from_p(self.release.p)))
 
             # preserve the selected velocity by updating its tip
-            self._server.setPose(self._tip.name, Pose(position=Point_from_p(self._velocity_tip_position)))
+            self._server.setPose(self._tip.ns, Pose(position=Point_from_p(self._velocity_tip_position)))
             self._publish_velocity_arrow()
 
-        elif feedback.marker_name == self._tip.name:
+        elif feedback.marker_name == self._tip.ns:
             self.release.v = (position - self.release.p) / VELOCITY_ARROW_SECONDS
             self._publish_velocity_arrow()
 
     def start_flight(self, position: np.ndarray) -> None:
-        # Show the ball at release and the chosen target, with the aiming arrow hidden.
-        self._ball.pose.position = Point_from_p(position)
-        self._target.pose.position = Point_from_p(self.target)
-
-        # disable interactive controls
-        for marker in (self._ball, self._target):
-            for control in marker.controls:
-                control.interaction_mode = InteractiveMarkerControl.NONE
-            self._server.insert(marker)
-            
-            # remove movement handler
-            self._server.setCallback(marker.name, 
-                                     feedback_callback=None, 
-                                     feedback_type=InteractiveMarkerFeedback.POSE_UPDATE)
-
-        # make the velocity arrow hidden
-        self._server.erase(self._tip.name)
+        # disable interactive controls and remove their movement handlers
+        self._server.clear()
         self._server.applyChanges()
-        self._arrow.action = Marker.DELETE
 
-        self._publisher.publish(self._scene)
+        # Show the ball at release and the chosen target, with the aiming arrow hidden.
+        self._arrow.action = Marker.DELETE
+        self._ball.action = self._target.action = Marker.ADD
+        self._target.pose.position = Point_from_p(self.target)
+        self.show_ball(position)
 
     def show_ball(self, position: np.ndarray) -> None:
         """Display the current ball center during flight."""
-        self._server.setPose(self._ball.name, Pose(position=Point_from_p(position)))
-        self._server.applyChanges()
+        self._ball.pose.position = Point_from_p(position)
+        self._publisher.publish(self._scene)
 
     def shutdown(self) -> None:
         self._server.shutdown()
