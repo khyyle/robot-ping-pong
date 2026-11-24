@@ -7,17 +7,15 @@
     Service server: /pingpong/run           std_srvs/srv/Trigger
                     Start a shot with the current feed and target
 
-    Shot setup:     /pingpong/scene         RViz interactive marker server
-                        Drag the release position, velocity tip, and landing target.
-
     Subscribe:      /pingpong/paddle/front  pingpong_interfaces/msg/PaddleFaceState
                     /pingpong/paddle/back   pingpong_interfaces/msg/PaddleFaceState
                         paddle faces used to detect and resolve ball contact
                     
-    Publish         /pingpong/scene         visualization_msgs/msg/MarkerArray
-                        Table, net, target, and ball markers for RViz
-                    /pingpong/shot_result   std_msgs/msg/String
+    Publish:        /pingpong/shot_result   std_msgs/msg/String
                         Shot outcome.
+                    
+                    This node uses ShotScene (see shot_scene.py) to publish
+                    markers/interactive markers for the simulation.
 """
 
 from enum import Enum
