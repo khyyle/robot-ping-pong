@@ -66,33 +66,6 @@ class Table:
         within_width = abs(y - self.center_y) <= self.width/2 - margin
         return within_length and within_width
 
-    def contains_target(self, x: float, y: float) -> bool:
-        """Keep the entire target circle inside the opponent's half."""
-        
-        return (
-            self.center_x + TARGET_RADIUS <= x <= self.far_x - TARGET_RADIUS
-            and abs(y - self.center_y) <= self.width / 2 - TARGET_RADIUS
-        )
-
 
 TABLE = Table()
 FLOOR_Z = TABLE.top_z - 0.76  # A regulation playing surface is 0.76 m above the floor.
-
-def can_place_target(x: float, y: float) -> bool:
-    """
-    Parameters
-    ----------
-    x: float
-        x position of the center of the target
-    y: float
-        y position of the center of the target
-    
-    Returns
-    -------
-    True if the target is placed within the table and on the opponents side
-    False otherwise
-    """
-    fits_on_table = TABLE.contains_xy(x, y, margin=TARGET_RADIUS)
-    fits_on_far_half = x >= TABLE.center_x + TARGET_RADIUS
-    return fits_on_table and fits_on_far_half
-

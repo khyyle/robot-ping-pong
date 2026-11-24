@@ -5,9 +5,8 @@
 This file starts:
     1) RVIZ, to view the robot
     2) robot_state_publisher to broadcast the robot model
-    3) robot_node.py to move the joints
-    4) sim_node.py to publish the table, target, and ball
-    5) sim_gui.py to start a shot
+    3) sim_node.py to move the robot and advance the ball on the same timer
+    4) gui_node.py to start a shot
 '''
 
 import os
@@ -49,13 +48,6 @@ def generate_launch_description():
         on_exit=Shutdown(),
     )
 
-    # configure node for the joint trajectory
-    node_trajectory = Node(
-        package='pingpong',
-        executable='robot_node',
-        output='screen',
-    )
-
     node_sim = Node(package='pingpong', executable='sim_node', output='screen')
 
     node_start_gui = Node(
@@ -67,7 +59,6 @@ def generate_launch_description():
     return LaunchDescription([
         node_robot_state_publisher,
         node_rviz,
-        node_trajectory,
         node_sim,
         node_start_gui,
     ])

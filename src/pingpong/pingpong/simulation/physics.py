@@ -83,7 +83,7 @@ def _paddle_plane_crossing_times(ball: Ball, paddle_start: Paddle, paddle_end: P
         center_velocity = (paddle_end.center - paddle_start.center) / dt
         
         # p(t) = 1/2 g t^2 + v0*t + p0
-        # h(t) = (p(t) - c(s))^T n_z - r
+        # h(t) = (p(t) - c(t))^T n_zpaddle - r
         t = _inward_crossing_time(0.5 * (GRAVITY @ n), (ball.v - center_velocity) @ n,
                              (ball.p - paddle_start.center) @ n - BALL_RADIUS, dt)
         if t is not None:
@@ -139,7 +139,7 @@ def _check_paddle_collision(ball: Ball, start: Paddle, end: Paddle, dt: float) -
         # paddle_vel = v_face + w x radial
         paddle_surface_velocity = paddle_face.velocity + np.cross(paddle_face.omega, contact_offset)
         
-        # project total velocity in world frame along the paddle normal
+        # compute velocity of ball along paddle normal in the paddle frame
         normal_speed = (ball_incoming_velocity - paddle_surface_velocity) @ paddle_face.normal
         
         # ball must be approaching the paddle

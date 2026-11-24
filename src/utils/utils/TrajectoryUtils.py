@@ -107,10 +107,10 @@ def spline5(t, T, p0, pf, v0, vf, a0, af):
     # Compute the parameters.
     a = p0
     b = v0
-    c = a0
-    d = + 10*(pf-p0)/T**3 - 6*v0/T**2 - 3*a0/T    - 4*vf/T**2 + 0.5*af/T
-    e = - 15*(pf-p0)/T**4 + 8*v0/T**3 + 3*a0/T**2 + 7*vf/T**3 -     af/T**2
-    f = +  6*(pf-p0)/T**5 - 3*v0/T**4 -   a0/T**3 - 3*vf/T**4 + 0.5*af/T**3
+    c = 0.5*a0
+    d = + 10*(pf-p0)/T**3 - 6*v0/T**2 - 1.5*a0/T    - 4*vf/T**2 + 0.5*af/T
+    e = - 15*(pf-p0)/T**4 + 8*v0/T**3 + 1.5*a0/T**2 + 7*vf/T**3 -     af/T**2
+    f = +  6*(pf-p0)/T**5 - 3*v0/T**4 - 0.5*a0/T**3 - 3*vf/T**4 + 0.5*af/T**3
     # Compute the current (p,v).
     p = a + b * t +   c * t**2 +   d * t**3 +   e * t**4 +   f * t**5
     v =     b     + 2*c * t    + 3*d * t**2 + 4*e * t**3 + 5*f * t**4

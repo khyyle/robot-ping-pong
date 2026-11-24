@@ -33,7 +33,6 @@ setup(
     },
     entry_points={
         'console_scripts': [
-            'robot_node = pingpong.robot_node:main',
             'sim_node = pingpong.simulation.sim_node:main',
             'shot_gui = pingpong.simulation.gui_node:main',
         ],
