@@ -33,16 +33,6 @@ IK_TOLERANCE = 1e-6   # stacked position (m) / orientation (rad) error norm
 IK_MAX_ITERS = 200
 IK_STEP = 1.0         # Newton-Raphson step scale c, 0 < c <= 1
 
-def _orientation_for_normal(R: np.ndarray, n_p: np.ndarray) -> np.ndarray:
-    """Tilt the current paddle frame toward the desired face normal without adding twist."""
-    n = R[:, 2]
-    axis = np.cross(n, n_p)
-    sin_theta = np.linalg.norm(axis)
-    if sin_theta < 1e-12:
-        return R
-    theta = np.arctan2(sin_theta, n @ n_p)
-    return Rotn(axis / sin_theta, theta) @ R
-
 class Robot:
 
     def __init__(self, node: Node) -> None:
@@ -109,23 +99,26 @@ class Robot:
             self.q_h = self.q_0.copy()
             self.q_hdot = np.zeros_like(self.q_h)
             return
-        n_p = dv / dv_norm
-        p_paddle = p_h - BALL_RADIUS * n_p
-        v_paddle = (v_in @ n_p + dv_norm / (1 + PADDLE_RESTITUTION)) * n_p
+        n_d = dv / dv_norm
+        p_paddle = p_h - BALL_RADIUS * n_d
+        v_paddle = (v_in @ n_d + dv_norm / (1 + PADDLE_RESTITUTION)) * n_d
 
-        # 4. strike with whichever face already points closest to n_p at home
-        chain = max((self.front_chain, self.back_chain), key=lambda c: c.fkin(self.q_0)[1][:, 2] @ n_p)
+        # 4. strike with whichever face already points closest to n_d at home
+        chain = max((self.front_chain, self.back_chain), key=lambda c: c.fkin(self.q_0)[1][:, 2] @ n_d)
 
         # 5. Newton-Raphson for the impact configuration
         q_h = np.array(self.q_0, dtype=float)
         for _ in range(IK_MAX_ITERS):
             p, R, Jv, Jw = chain.fkin(q_h)
-            R_d = _orientation_for_normal(R, n_p)
-            
+
             pos_err = ep(p_paddle, p)
-            rot_err = (R.T @ eR(R_d, R))[:2] # tilt about paddle Z-axis is free
+
+            # NOTE: we propagate error/jac paddle frame so rotation about paddle normal is free
+            n = R[:, 2] # current paddle orientation in world frame
+            rot_err = (R.T @ np.cross(n, n_d))[:2] # error propagated to paddle frame
+            
             error = np.concatenate([pos_err, rot_err])
-            J = np.vstack([Jv, (R.T @ Jw)[:2]])
+            J = np.vstack([Jv, (R.T @ Jw)[:2]]) # propagate to paddle frame too
 
             if np.linalg.norm(error) < IK_TOLERANCE:
                 break
