@@ -16,7 +16,7 @@ from sensor_msgs.msg import JointState
 from std_msgs.msg import Header
 import tf2_ros
 
-from .simulation.physics import Ball, Paddle, GRAVITY, PADDLE_RESTITUTION
+from .simulation.physics import Ball, Paddle, GRAVITY, PADDLE_RESTITUTION, step_ball
 from .simulation.environment import BALL_RADIUS
 
 from .KinematicChain import KinematicChain
@@ -83,8 +83,11 @@ class Robot:
         if dx * ball.v[0] <= 0:
             raise ValueError("The ball is not traveling towards the hitting plane.")
         t_h = dx / ball.v[0]
-        p_h = ball.p + ball.v * t_h + 0.5 * GRAVITY * t_h**2
-        v_in = ball.v + GRAVITY * t_h
+        approach = step_ball(ball, t_h)
+        if approach.contact_surface is not None:
+            raise ValueError(f"Ball hits the {approach.contact_surface} before the planned stroke.")
+        p_h = approach.ball.p
+        v_in = approach.ball.v
 
         # 2. outgoing velocity that lands the ball center one radius above the target
         p_land = np.asarray(target_pos, dtype=float) + np.array([0.0, 0.0, BALL_RADIUS])
