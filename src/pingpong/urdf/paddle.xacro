@@ -64,6 +64,43 @@
             </visual>
         </link>
 
+        <!-- Virtual perpendicular sliders that let the planner pick an off-center contact point on each face -->
+        <joint name="front_contact_x" type="prismatic">
+            <parent link="paddle_front_face"/>
+            <child link="front_contact_slide"/>
+            <origin xyz="0 0 0" rpy="0 0 0"/>
+            <axis xyz="1 0 0"/>
+            <limit lower="${-radius}" upper="${radius}" effort="0" velocity="0"/>
+        </joint>
+        <link name="front_contact_slide"/>
+
+        <joint name="front_contact_y" type="prismatic">
+            <parent link="front_contact_slide"/>
+            <child link="front_contact"/>
+            <origin xyz="0 0 0" rpy="0 0 0"/>
+            <axis xyz="0 1 0"/>
+            <limit lower="${-radius}" upper="${radius}" effort="0" velocity="0"/>
+        </joint>
+        <link name="front_contact"/>
+
+        <joint name="back_contact_x" type="prismatic">
+            <parent link="paddle_back_face"/>
+            <child link="back_contact_slide"/>
+            <origin xyz="0 0 0" rpy="0 0 0"/>
+            <axis xyz="1 0 0"/>
+            <limit lower="${-radius}" upper="${radius}" effort="0" velocity="0"/>
+        </joint>
+        <link name="back_contact_slide"/>
+
+        <joint name="back_contact_y" type="prismatic">
+            <parent link="back_contact_slide"/>
+            <child link="back_contact"/>
+            <origin xyz="0 0 0" rpy="0 0 0"/>
+            <axis xyz="0 1 0"/>
+            <limit lower="${-radius}" upper="${radius}" effort="0" velocity="0"/>
+        </joint>
+        <link name="back_contact"/>
+
         <!-- GRAPHICS AND COLLISION -->
 
         <xacro:property name="grip_length" value="${handle_length + handle_overlap}"/>

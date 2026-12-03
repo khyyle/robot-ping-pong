@@ -41,15 +41,14 @@ IK_TOLERANCE = 1e-6   # stacked position (m) / orientation (rad) error norm
 IK_MAX_ITERS = 200
 IK_STEP = 1.0         # Newton-Raphson step scale c, 0 < c <= 1
 
+SLIDE_WEIGHT = 0.03        # below 1, IK prefers moving the arm over the contact point
+MAX_CONTACT_OFFSET = 0.08  # keep contact 1 cm inside the paddle's edge (m)
+
 
 _ShotCandidate = tuple[float, np.ndarray, np.ndarray]  # (t_h, q_h, q_hdot)
 
 
-def _sample_joint_spline(
-    duration: float, q_start: np.ndarray, q_end: np.ndarray,
-    qdot_start: np.ndarray | float, qdot_end: np.ndarray | float,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Sample one row per simulation tick. The next segment supplies the endpoint."""
+def _sample_joint_spline(duration, q_start, q_end, qdot_start, qdot_end) -> tuple[np.ndarray, np.ndarray]:
     times = np.arange(round(duration / SIM_DT))[:, None] * SIM_DT
     return spline5(times, duration, q_start, q_end, qdot_start, qdot_end, 0, 0)
 
@@ -137,6 +136,9 @@ class Robot:
 
         self.front_chain = KinematicChain(node, "panda_link0", "paddle_front_face", self.joint_names)
         self.back_chain = KinematicChain(node, "panda_link0", "paddle_back_face", self.joint_names)
+
+        self.front_contact_chain = KinematicChain(node, "panda_link0", "front_contact", self.joint_names + ["front_contact_x", "front_contact_y"])
+        self.back_contact_chain = KinematicChain(node, "panda_link0", "back_contact", self.joint_names + ["back_contact_x", "back_contact_y"])
         
         self.q_0 = np.array([0.0, -0.65, 0.0, -2.15, 0.0, 1.5, 0.78]) # manually tested home configuration
         self.t_h: float | None = None                                 # time of contact
@@ -152,11 +154,10 @@ class Robot:
         its hitting time, joint configuration, and joint velocity.
 
         This function handles the following:
-        1) sample hit times and outgoing flight times via a grid search
-        2) solve the impact configuration via newton raphson
-        3) select a stroke from the candidates with an impact solution
-
-        See robot_control.md.
+        1) Grid search over hit times and return flight times for both off center and
+        on center contact
+        2) For each candidate shot, solve robot IK via newton raphson
+        3) Select the lowest-cost stroke among the candidates with a converged IK solution
 
         Parameters
         ----------
@@ -172,27 +173,28 @@ class Robot:
         """
         candidate_strokes = []
 
-        for t_h in _candidate_hit_times(ball):
-            ball_at_hit = step_ball(ball, t_h).ball
-            for flight_time in _candidate_flight_times(ball_at_hit, target_pos):
-                try:
-                    q_h, q_hdot = self._solve_impact(ball_at_hit, target_pos, flight_time)
-                except ValueError:
-                    continue
+        for off_center in (False, True):
+            for t_h in _candidate_hit_times(ball):
+                ball_at_hit = step_ball(ball, t_h).ball
+                for flight_time in _candidate_flight_times(ball_at_hit, target_pos):
+                    try:
+                        q_h, q_hdot = self._solve_impact(ball_at_hit, target_pos, flight_time, off_center)
+                    except ValueError:
+                        continue
 
-                candidate_strokes.append((t_h, q_h, q_hdot))
+                    candidate_strokes.append((t_h, q_h, q_hdot))
 
         self.t_h, self.q_h, self.q_hdot = self._select_shot_candidate(candidate_strokes)
 
     def _solve_impact(
-        self, ball_at_hit: Ball, target_pos: np.ndarray, flight_time: float
+        self, ball_at_hit: Ball, target_pos: np.ndarray, flight_time: float, off_center: bool = False
     ) -> tuple[np.ndarray, np.ndarray]:
         """
         Solve for the arm's q_h and q_hdot.
 
         This method makes some simplifying choices:
         - the paddle's tilt rate at impact is zero
-        - the ball is hit with the center of the paddle
+        - the contact point is fixed at the center unless off_center allows it to slide
 
         Returns
         -------
@@ -208,7 +210,7 @@ class Robot:
         p_h, v_in = ball_at_hit.p, ball_at_hit.v
         v_out = _outgoing_velocity(p_h, target_pos, flight_time)
 
-        # Paddle normal, face-center position and velocity at impact.
+        # Paddle normal, contact position and velocity at impact.
         dv = v_out - v_in
         dv_norm = np.linalg.norm(dv)
         if dv_norm < 1e-9:
@@ -222,6 +224,17 @@ class Robot:
 
         # Newton-Raphson for the impact configuration.
         q_h = np.array(self.q_0, dtype=float)
+
+        weights = np.ones(7)
+        if off_center:
+            if chain is self.front_chain:
+                chain = self.front_contact_chain
+            else:
+                chain = self.back_contact_chain
+
+            q_h = np.append(q_h, [0.0, 0.0])  # start at the paddle center
+            weights = np.append(weights, [SLIDE_WEIGHT, SLIDE_WEIGHT])
+
         for _ in range(IK_MAX_ITERS):
             p, R, Jv, Jw = chain.fkin(q_h)
 
@@ -236,7 +249,7 @@ class Robot:
 
             if np.linalg.norm(error) < IK_TOLERANCE:
                 break
-            q_h = q_h + IK_STEP * np.linalg.pinv(J) @ error
+            q_h = q_h + IK_STEP * weights * (np.linalg.pinv(J * weights) @ error)
         else:
             raise ValueError(
                 f"Impact IK did not converge at {np.round(p_paddle, 3)} "
@@ -247,11 +260,14 @@ class Robot:
         if not np.all((lower <= q_h) & (q_h <= upper)):
             raise ValueError("Impact configuration exceeds the model's joint position limits.")
 
-        # The face center moves at v_paddle with zero tilt rate.
-        xdot_d = np.concatenate([v_paddle, [0.0, 0.0]])
-        q_hdot = np.linalg.pinv(J) @ xdot_d
+        if off_center and np.linalg.norm(q_h[7:]) > MAX_CONTACT_OFFSET:
+            raise ValueError("Contact point is off the paddle.")
 
-        return q_h, q_hdot
+        # The contact point moves at v_paddle with zero tilt rate.
+        xdot_d = np.concatenate([v_paddle, [0.0, 0.0]])
+        q_hdot = np.linalg.pinv(J[:, :7]) @ xdot_d  # sliders stay fixed
+
+        return q_h[:7], q_hdot
 
     def _select_shot_candidate(self, candidates: list[_ShotCandidate]) -> _ShotCandidate:
         """

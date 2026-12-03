@@ -353,6 +353,39 @@
       </material>
     </visual>
   </link>
+  <!-- Virtual perpendicular sliders that let the planner pick an off-center contact point on each face -->
+  <joint name="front_contact_x" type="prismatic">
+    <parent link="paddle_front_face"/>
+    <child link="front_contact_slide"/>
+    <origin rpy="0 0 0" xyz="0 0 0"/>
+    <axis xyz="1 0 0"/>
+    <limit effort="0" lower="-0.09" upper="0.09" velocity="0"/>
+  </joint>
+  <link name="front_contact_slide"/>
+  <joint name="front_contact_y" type="prismatic">
+    <parent link="front_contact_slide"/>
+    <child link="front_contact"/>
+    <origin rpy="0 0 0" xyz="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit effort="0" lower="-0.09" upper="0.09" velocity="0"/>
+  </joint>
+  <link name="front_contact"/>
+  <joint name="back_contact_x" type="prismatic">
+    <parent link="paddle_back_face"/>
+    <child link="back_contact_slide"/>
+    <origin rpy="0 0 0" xyz="0 0 0"/>
+    <axis xyz="1 0 0"/>
+    <limit effort="0" lower="-0.09" upper="0.09" velocity="0"/>
+  </joint>
+  <link name="back_contact_slide"/>
+  <joint name="back_contact_y" type="prismatic">
+    <parent link="back_contact_slide"/>
+    <child link="back_contact"/>
+    <origin rpy="0 0 0" xyz="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit effort="0" lower="-0.09" upper="0.09" velocity="0"/>
+  </joint>
+  <link name="back_contact"/>
   <!-- GRAPHICS AND COLLISION -->
   <material name="paddle_wood">
     <color rgba="0.72 0.45 0.23 1"/>
