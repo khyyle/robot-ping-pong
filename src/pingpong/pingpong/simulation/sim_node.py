@@ -23,7 +23,7 @@ from std_srvs.srv import Trigger
 
 from ..robot import Robot
 from .physics import Ball, Paddle, step_ball
-from .environment import TARGET_RADIUS
+from .environment import SIM_DT, TARGET_RADIUS
 from .shot_scene import ShotScene
 
 
@@ -62,7 +62,7 @@ class SimNode(Node):
 
         self.shot_result_pub = self.create_publisher(String, "/pingpong/shot_result", 1)
         self.create_service(Trigger, "/pingpong/run", self.start_shot)
-        self.dt = 0.01  # 100 Hz
+        self.dt = SIM_DT
         self.timer = self.create_timer(self.dt, self.update)
 
     def start_shot(self, _request: Trigger.Request,

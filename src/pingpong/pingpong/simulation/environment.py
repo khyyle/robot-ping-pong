@@ -12,6 +12,7 @@ from dataclasses import dataclass
 
 # frame everything here is relative to
 FRAME_ID = "panda_link0"
+SIM_DT = 0.01  # seconds between robot and ball updates
 
 # ball
 BALL_RADIUS = 0.020

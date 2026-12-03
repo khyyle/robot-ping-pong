@@ -150,8 +150,13 @@ def parse_HTML(node, html, baseframe, tipframe):
 
         # Convert the collected information into a single URDF step.
         # Note the axis (nlocal) is meaningless for a fixed joint.
+        bounds = (-np.inf, np.inf)
+        if joint.type in ("revolute", "prismatic") and joint.limit is not None:
+            lower, upper = joint.limit.lower, joint.limit.upper
+            bounds = (lower if lower is not None else -np.inf,
+                      upper if upper is not None else np.inf)
         chain.insert(0, URDFStep(
-            name=joint.name, type=type, Tshift=Tshift, nlocal=nlocal))
+            name=joint.name, type=type, Tshift=Tshift, nlocal=nlocal, bounds=bounds))
 
     # Return the chain.
     return chain
@@ -191,12 +196,13 @@ class JointType(enum.Enum):
 
 # Define a single step in the URDF (kinematic chain).
 class URDFStep():
-    def __init__(self, name, type, Tshift, nlocal):
+    def __init__(self, name, type, Tshift, nlocal, bounds=(-np.inf, np.inf)):
         # Store the permanent/fixed/URDF data.
         self.name   = name      # Joint name
         self.type   = type      # Joint type (per above enumeration)
         self.Tshift = Tshift    # Fixed transform w.r.t. previous frame
         self.nlocal = nlocal    # Joint axis in this local frame
+        self.bounds = bounds    # URDF joint position limits
 
         # Match against the joint numbers
         self.dof    = None      # Joint DOF number (or None if FIXED)
@@ -250,6 +256,8 @@ class KinematicChain():
                 step.dof = dof          # Mark the active dof number
                 dof += 1                # Increment the dof number
         self.dofs = dof
+        active_bounds = [step.bounds for step in self.chain if step.dof is not None]
+        self.position_bounds = np.array(active_bounds).reshape(dof, 2)
         info(node, "URDF has %d steps, %d active DOFs:" %
              (self.steps, self.dofs))
 

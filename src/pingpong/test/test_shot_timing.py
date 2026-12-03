@@ -1,6 +1,7 @@
 """Replay timing-search regressions through the shot service and simulator ticks."""
 
 from pathlib import Path
+from xml.etree import ElementTree
 
 import numpy as np
 from pingpong import KinematicChain
@@ -13,11 +14,13 @@ from rclpy.task import Future
 from std_srvs.srv import Trigger
 
 
+MODEL_PATH = Path(__file__).resolve().parents[1] / 'urdf' / 'panda_paddle.urdf'
+
+
 @pytest.fixture
 def sim(monkeypatch, request):
     """Load the launch model directly so the test can run without RViz or a publisher."""
-    model = Path(__file__).resolve().parents[1] / 'urdf' / 'panda_paddle.urdf'
-    monkeypatch.setattr(KinematicChain, 'read_HTML', lambda node: model.read_text())
+    monkeypatch.setattr(KinematicChain, 'read_HTML', lambda node: MODEL_PATH.read_text())
     monkeypatch.setenv('ROS_AUTOMATIC_DISCOVERY_RANGE', 'OFF')
     rclpy.init()
     request.addfinalizer(rclpy.shutdown)
@@ -50,6 +53,24 @@ def test_default_shot_hits_target(sim):
     play_return(sim)
 
 
+def test_plane_crossing_between_ticks_hits_target(sim):
+    # The old 0.075 s crossing lies halfway between two paddle samples.
+    sim.scene.release.p = np.array([0.70, 0.0, 0.40])
+    play_return(sim)
+    tick = sim.robot.t_h / sim.dt
+    assert tick == pytest.approx(round(tick))
+
+
+@pytest.mark.parametrize('release', [(1.35, 0.0, 1.20), (1.05, 0.85, 0.60)])
+def test_impact_angles_respect_arm_model(sim, release):
+    sim.scene.release.p = np.array(release)
+    play_return(sim)
+    model = ElementTree.parse(MODEL_PATH)
+    for name, angle in zip(sim.robot.joint_names, sim.robot.q_h, strict=True):
+        limit = model.find(f"joint[@name='{name}']/limit")
+        assert float(limit.attrib['lower']) <= angle <= float(limit.attrib['upper']), name
+
+
 def test_short_feed_hit_before_first_table_contact(sim):
     sim.scene.release.p = np.array([1.35, 0.0, 0.40])
     # The old plane crossing was at 0.40 s, after the feed landed.
@@ -65,6 +86,21 @@ def test_near_net_target_requires_a_longer_return(sim):
     sim.scene.target = np.array([TABLE.center_x + TARGET_RADIUS, 0.0, TABLE.top_z])
     flight_time = play_return(sim)
     assert flight_time > 0.70 + sim.dt
+
+
+def test_successful_candidate_leaves_selected_stroke_intact(sim):
+    robot = sim.robot
+    robot.plan_stroke(sim.scene.release, sim.scene.target)
+    selected_time = robot.t_h
+    selected_angles = robot.q_h.copy()
+    selected_speeds = robot.q_hdot.copy()
+
+    short_feed = Ball(np.array([1.35, 0.0, 0.40]), sim.scene.release.v)
+    angles, speeds = robot._plan_stroke_at_time(short_feed, sim.scene.target, 0.34, 0.70)
+    assert angles.shape == speeds.shape == (7,)
+    assert robot.t_h == selected_time
+    np.testing.assert_array_equal(robot.q_h, selected_angles)
+    np.testing.assert_array_equal(robot.q_hdot, selected_speeds)
 
 
 def test_unreachable_feed_rejected_without_replacing_previous_stroke(sim):

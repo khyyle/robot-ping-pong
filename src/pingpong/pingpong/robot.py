@@ -17,7 +17,7 @@ from std_msgs.msg import Header
 import tf2_ros
 
 from .simulation.physics import Ball, Paddle, GRAVITY, PADDLE_RESTITUTION, step_ball
-from .simulation.environment import BALL_RADIUS, FLOOR_Z, NET_HEIGHT, TABLE
+from .simulation.environment import BALL_RADIUS, FLOOR_Z, NET_HEIGHT, SIM_DT, TABLE
 
 from .KinematicChain import KinematicChain
 
@@ -26,8 +26,7 @@ from utils.TransformHelpers import Rotn, eR, ep, pxyz, Transform_from_Rp
 
 RECOVERY_TIME = 0.55  # impact to rest at home (s)
 
-PREFERRED_HIT_X = 0.55  # try the original hitting plane first when possible (m)
-HIT_TIME_STEP = 0.01  # impact-time grid resolution (s)
+PREFERRED_HIT_X = 0.55  # prefer impact ticks near the original hitting plane (m)
 HIT_TIME_SAMPLES = 8
 FLIGHT_TIMES = (0.70, 0.50, 0.90, 0.30, 1.10)  # impact to landing (s), preferred first
 
@@ -45,17 +44,18 @@ def _candidate_hit_times(ball: Ball) -> list[float]:
     floor_time = (vz + np.sqrt(vz**2 + 2 * g * height)) / g
     deadline = step_ball(ball, floor_time).elapsed
 
-    last_tick = int(np.ceil(deadline / HIT_TIME_STEP)) - 1
-    times = set()
-    if last_tick > 0:
-        ticks = np.linspace(1, last_tick, min(last_tick, HIT_TIME_SAMPLES))
-        times.update(round(tick) * HIT_TIME_STEP for tick in ticks)
+    last_tick = int(np.ceil(deadline / SIM_DT)) - 1
+    if last_tick < 1:
+        return []
+    ticks = {round(tick) for tick in np.linspace(1, last_tick, min(last_tick, HIT_TIME_SAMPLES))}
     if ball.v[0] != 0:
         crossing = (PREFERRED_HIT_X - ball.p[0]) / ball.v[0]
         if 0 < crossing < deadline:
-            times.add(crossing)
+            # The simulator samples the spline on ticks and interpolates between them.
+            ticks.add(min(last_tick, max(1, round(crossing / SIM_DT))))
 
     # If x stays constant, later times give the arm longer to reach the ball.
+    times = [tick * SIM_DT for tick in ticks]
     return sorted(times, key=lambda t: (abs(ball.p[0] + ball.v[0] * t - PREFERRED_HIT_X), -t))
 
 
@@ -87,7 +87,7 @@ class Robot:
         This method makes some simplifying choices:
         - impact time is sampled before the first table, net, or floor contact
         - return durations are sampled until a clear arc and an impact pose are found
-        - the impact angular velocity is 0 
+        - the paddle's tilt rate at impact is zero
         - the ball is hit with the center of the paddle
         
         See robot_control.md.
@@ -107,14 +107,17 @@ class Robot:
         for t_h in _candidate_hit_times(ball):
             for flight_time in FLIGHT_TIMES:
                 try:
-                    self._plan_stroke_at_time(ball, target_pos, t_h, flight_time)
+                    q_h, q_hdot = self._plan_stroke_at_time(ball, target_pos, t_h, flight_time)
                 except ValueError:
                     continue
+                self.t_h, self.q_h, self.q_hdot = t_h, q_h, q_hdot
                 return
         raise ValueError("No sampled impact and flight times give a clear, reachable return.")
 
-    def _plan_stroke_at_time(self, ball: Ball, target_pos: np.ndarray, t_h: float, flight_time: float) -> None:
-        """Hit at t_h seconds after release and aim to land flight_time seconds later."""
+    def _plan_stroke_at_time(
+        self, ball: Ball, target_pos: np.ndarray, t_h: float, flight_time: float
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Return impact joint angles and velocities for this pair of times."""
         approach = step_ball(ball, t_h)
         if approach.contact_surface is not None:
             raise ValueError(f"Ball hits the {approach.contact_surface} before the planned stroke.")
@@ -173,12 +176,15 @@ class Robot:
                 f"(residual {np.linalg.norm(error):.2e})."
             )
 
+        lower, upper = chain.position_bounds.T
+        if not np.all((lower <= q_h) & (q_h <= upper)):
+            raise ValueError("Impact configuration exceeds the model's joint position limits.")
+
         # 6. joint velocities: face center moves at v_paddle, no tilting of the normal
         xdot_d = np.concatenate([v_paddle, [0.0, 0.0]])
         q_hdot = np.linalg.pinv(J) @ xdot_d
 
-        # update trajectory variables
-        self.t_h, self.q_h, self.q_hdot = t_h, q_h, q_hdot
+        return q_h, q_hdot
 
     def update(self, t: float) -> tuple[Paddle, Paddle]:
         """Publish the robot pose and return both paddle faces at t seconds since release."""
