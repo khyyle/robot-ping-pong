@@ -49,10 +49,6 @@ class ShotGUI(Node):
         self.create_subscription(String, "/pingpong/shot_result", self.show_shot_result, 1)
 
         self.pending_shot = None
-        self.reply_timer = QTimer(self.window)
-        self.reply_timer.setSingleShot(True)
-        self.reply_timer.setInterval(3000)
-        self.reply_timer.timeout.connect(lambda: self.finish_shot('No reply from simulator.'))
 
         layout = QVBoxLayout(self.window)
         layout.addWidget(QLabel('Release velocity (m/s):'))
@@ -71,16 +67,14 @@ class ShotGUI(Node):
 
         self.button.setEnabled(False)
         self.status.setText('Planning...')
-        self.reply_timer.start()
         self.pending_shot = self.run_client.call_async(Trigger.Request())
         self.pending_shot.add_done_callback(self.shot_started)
 
     def shot_started(self, future):
-        # A result or timeout may have arrived before this reply.
+        # A result may have arrived before this reply.
         if future is not self.pending_shot:
             return
         self.pending_shot = None
-        self.reply_timer.stop()
         try:
             response = future.result()
         except Exception as exc:
@@ -97,7 +91,6 @@ class ShotGUI(Node):
         self.pending_shot = None
         if future is not None:
             self.run_client.remove_pending_request(future)
-        self.reply_timer.stop()
         self.button.setEnabled(True)
         self.status.setText(message)
 
