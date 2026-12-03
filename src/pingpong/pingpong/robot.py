@@ -34,6 +34,9 @@ IK_TOLERANCE = 1e-6   # stacked position (m) / orientation (rad) error norm
 IK_MAX_ITERS = 200
 IK_STEP = 1.0         # Newton-Raphson step scale c, 0 < c <= 1
 
+SLIDE_WEIGHT = 0.03        # below 1, IK prefers moving the arm over the contact point
+MAX_CONTACT_OFFSET = 0.08  # keep contact 1 cm inside the paddle's edge (m)
+
 
 def _candidate_hit_times(ball: Ball) -> list[float]:
     """Sample the airborne interval, preferring impacts near the original plane."""
@@ -70,6 +73,9 @@ class Robot:
 
         self.front_chain = KinematicChain(node, "panda_link0", "paddle_front_face", self.joint_names)
         self.back_chain = KinematicChain(node, "panda_link0", "paddle_back_face", self.joint_names)
+
+        self.front_contact_chain = KinematicChain(node, "panda_link0", "front_contact", self.joint_names + ["front_contact_x", "front_contact_y"])
+        self.back_contact_chain = KinematicChain(node, "panda_link0", "back_contact", self.joint_names + ["back_contact_x", "back_contact_y"])
         
         self.q_0 = np.array([0.0, -0.65, 0.0, -2.15, 0.0, 1.5, 0.78]) # manually tested home configuration
         self.t_h: float | None = None                                 # time of contact
@@ -88,7 +94,7 @@ class Robot:
         - impact time is sampled before the first table, net, or floor contact
         - return durations are sampled until a clear arc and an impact pose are found
         - the paddle's tilt rate at impact is zero
-        - the ball is hit with the center of the paddle
+        - the ball is hit with the center of the paddle unless no center hit is possible
         
         See robot_control.md.
 
@@ -104,18 +110,20 @@ class Robot:
         ValueError
             If no feasible shot exists (ex: ball out of robot workspace)
         """
-        for t_h in _candidate_hit_times(ball):
-            for flight_time in FLIGHT_TIMES:
-                try:
-                    q_h, q_hdot = self._plan_stroke_at_time(ball, target_pos, t_h, flight_time)
-                except ValueError:
-                    continue
-                self.t_h, self.q_h, self.q_hdot = t_h, q_h, q_hdot
-                return
+        for off_center in (False, True):
+            for t_h in _candidate_hit_times(ball):
+                for flight_time in FLIGHT_TIMES:
+                    try:
+                        q_h, q_hdot = self._plan_stroke_at_time(
+                            ball, target_pos, t_h, flight_time, off_center)
+                    except ValueError:
+                        continue
+                    self.t_h, self.q_h, self.q_hdot = t_h, q_h, q_hdot
+                    return
         raise ValueError("No sampled impact and flight times give a clear, reachable return.")
 
     def _plan_stroke_at_time(
-        self, ball: Ball, target_pos: np.ndarray, t_h: float, flight_time: float
+        self, ball: Ball, target_pos: np.ndarray, t_h: float, flight_time: float, off_center: bool = False
     ) -> tuple[np.ndarray, np.ndarray]:
         """Return impact joint angles and velocities for this pair of times."""
         approach = step_ball(ball, t_h)
@@ -155,6 +163,17 @@ class Robot:
 
         # 5. Newton-Raphson for the impact configuration
         q_h = np.array(self.q_0, dtype=float)
+
+        weights = np.ones(7)
+        if off_center:
+            if chain is self.front_chain:
+                chain = self.front_contact_chain
+            else:
+                chain = self.back_contact_chain
+
+            q_h = np.append(q_h, [0.0, 0.0])  # start at the paddle center
+            weights = np.append(weights, [SLIDE_WEIGHT, SLIDE_WEIGHT])
+
         for _ in range(IK_MAX_ITERS):
             p, R, Jv, Jw = chain.fkin(q_h)
 
@@ -169,7 +188,7 @@ class Robot:
 
             if np.linalg.norm(error) < IK_TOLERANCE:
                 break
-            q_h = q_h + IK_STEP * np.linalg.pinv(J) @ error
+            q_h = q_h + IK_STEP * weights * (np.linalg.pinv(J * weights) @ error)
         else:
             raise ValueError(
                 f"No arm configuration reaches the paddle pose at {np.round(p_paddle, 3)} "
@@ -180,11 +199,14 @@ class Robot:
         if not np.all((lower <= q_h) & (q_h <= upper)):
             raise ValueError("Impact configuration exceeds the model's joint position limits.")
 
-        # 6. joint velocities: face center moves at v_paddle, no tilting of the normal
-        xdot_d = np.concatenate([v_paddle, [0.0, 0.0]])
-        q_hdot = np.linalg.pinv(J) @ xdot_d
+        if off_center and np.linalg.norm(q_h[7:]) > MAX_CONTACT_OFFSET:
+            raise ValueError("Contact point is off the paddle.")
 
-        return q_h, q_hdot
+        # 6. joint velocities: contact point moves at v_paddle, no tilting of the normal
+        xdot_d = np.concatenate([v_paddle, [0.0, 0.0]])
+        q_hdot = np.linalg.pinv(J[:, :7]) @ xdot_d  # sliders stay fixed
+
+        return q_h[:7], q_hdot
 
     def update(self, t: float) -> tuple[Paddle, Paddle]:
         """Publish the robot pose and return both paddle faces at t seconds since release."""
