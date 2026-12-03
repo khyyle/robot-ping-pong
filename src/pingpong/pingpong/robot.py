@@ -17,7 +17,7 @@ from std_msgs.msg import Header
 import tf2_ros
 
 from .simulation.physics import Ball, Paddle, GRAVITY, PADDLE_RESTITUTION, step_ball
-from .simulation.environment import BALL_RADIUS
+from .simulation.environment import BALL_RADIUS, FLOOR_Z
 
 from .KinematicChain import KinematicChain
 
@@ -26,12 +26,38 @@ from utils.TransformHelpers import Rotn, eR, ep, pxyz, Transform_from_Rp
 
 RECOVERY_TIME = 0.55  # impact to rest at home (s)
 
-HIT_PLANE_X = 0.55  # ball-center x at impact, in panda_link0 (m)
+PREFERRED_HIT_X = 0.55  # try the original hitting plane first when possible (m)
+HIT_TIME_STEP = 0.01  # impact-time grid resolution (s)
+HIT_TIME_SAMPLES = 8
 FLIGHT_TIME = 0.70  # impact to landing (s)
 
 IK_TOLERANCE = 1e-6   # stacked position (m) / orientation (rad) error norm
 IK_MAX_ITERS = 200
 IK_STEP = 1.0         # Newton-Raphson step scale c, 0 < c <= 1
+
+
+def _candidate_hit_times(ball: Ball) -> list[float]:
+    """Sample the airborne interval, preferring impacts near the original plane."""
+    # The time to the floor bounds the search. A table or net contact can end it earlier.
+    height = max(0.0, ball.p[2] - BALL_RADIUS - FLOOR_Z)
+    g = -GRAVITY[2]
+    vz = ball.v[2]
+    floor_time = (vz + np.sqrt(vz**2 + 2 * g * height)) / g
+    deadline = step_ball(ball, floor_time).elapsed
+
+    last_tick = int(np.ceil(deadline / HIT_TIME_STEP)) - 1
+    times = set()
+    if last_tick > 0:
+        ticks = np.linspace(1, last_tick, min(last_tick, HIT_TIME_SAMPLES))
+        times.update(round(tick) * HIT_TIME_STEP for tick in ticks)
+    if ball.v[0] != 0:
+        crossing = (PREFERRED_HIT_X - ball.p[0]) / ball.v[0]
+        if 0 < crossing < deadline:
+            times.add(crossing)
+
+    # If x stays constant, later times give the arm longer to reach the ball.
+    return sorted(times, key=lambda t: (abs(ball.p[0] + ball.v[0] * t - PREFERRED_HIT_X), -t))
+
 
 class Robot:
 
@@ -59,7 +85,7 @@ class Robot:
         its hitting time, joint configuration, and joint velocity.
 
         This method makes some simplifying choices:
-        - the ball is always struck on the fixed plane x = HIT_PLANE_X 
+        - impact time is sampled before the first table, net, or floor contact
         - the ball lands on the target in FLIGHT_TIME seconds
         - the impact angular velocity is 0 
         - the ball is hit with the center of the paddle
@@ -78,11 +104,16 @@ class Robot:
         ValueError
             If no feasible shot exists (ex: ball out of robot workspace)
         """
-        # 1. when and where the ball crosses the hitting plane
-        dx = HIT_PLANE_X - ball.p[0]
-        if dx * ball.v[0] <= 0:
-            raise ValueError("The ball is not traveling towards the hitting plane.")
-        t_h = dx / ball.v[0]
+        for t_h in _candidate_hit_times(ball):
+            try:
+                self._plan_stroke_at_time(ball, target_pos, t_h, FLIGHT_TIME)
+            except ValueError:
+                continue
+            return
+        raise ValueError("No sampled impact time gives a reachable stroke before first contact.")
+
+    def _plan_stroke_at_time(self, ball: Ball, target_pos: np.ndarray, t_h: float, flight_time: float) -> None:
+        """Hit at t_h seconds after release and aim to land flight_time seconds later."""
         approach = step_ball(ball, t_h)
         if approach.contact_surface is not None:
             raise ValueError(f"Ball hits the {approach.contact_surface} before the planned stroke.")
@@ -91,7 +122,7 @@ class Robot:
 
         # 2. outgoing velocity that lands the ball center one radius above the target
         p_land = np.asarray(target_pos, dtype=float) + np.array([0.0, 0.0, BALL_RADIUS])
-        v_out = (p_land - p_h) / FLIGHT_TIME - 0.5 * GRAVITY * FLIGHT_TIME
+        v_out = (p_land - p_h) / flight_time - 0.5 * GRAVITY * flight_time
 
         # 3. paddle normal, face-center position and velocity at impact
         dv = v_out - v_in
