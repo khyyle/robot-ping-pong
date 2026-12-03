@@ -17,7 +17,7 @@ from std_msgs.msg import Header
 import tf2_ros
 
 from .simulation.physics import Ball, Paddle, GRAVITY, PADDLE_RESTITUTION, step_ball
-from .simulation.environment import BALL_RADIUS, FLOOR_Z
+from .simulation.environment import BALL_RADIUS, FLOOR_Z, NET_HEIGHT, TABLE
 
 from .KinematicChain import KinematicChain
 
@@ -29,7 +29,7 @@ RECOVERY_TIME = 0.55  # impact to rest at home (s)
 PREFERRED_HIT_X = 0.55  # try the original hitting plane first when possible (m)
 HIT_TIME_STEP = 0.01  # impact-time grid resolution (s)
 HIT_TIME_SAMPLES = 8
-FLIGHT_TIME = 0.70  # impact to landing (s)
+FLIGHT_TIMES = (0.70, 0.50, 0.90, 0.30, 1.10)  # impact to landing (s), preferred first
 
 IK_TOLERANCE = 1e-6   # stacked position (m) / orientation (rad) error norm
 IK_MAX_ITERS = 200
@@ -86,7 +86,7 @@ class Robot:
 
         This method makes some simplifying choices:
         - impact time is sampled before the first table, net, or floor contact
-        - the ball lands on the target in FLIGHT_TIME seconds
+        - return durations are sampled until a clear arc and an impact pose are found
         - the impact angular velocity is 0 
         - the ball is hit with the center of the paddle
         
@@ -105,12 +105,13 @@ class Robot:
             If no feasible shot exists (ex: ball out of robot workspace)
         """
         for t_h in _candidate_hit_times(ball):
-            try:
-                self._plan_stroke_at_time(ball, target_pos, t_h, FLIGHT_TIME)
-            except ValueError:
-                continue
-            return
-        raise ValueError("No sampled impact time gives a reachable stroke before first contact.")
+            for flight_time in FLIGHT_TIMES:
+                try:
+                    self._plan_stroke_at_time(ball, target_pos, t_h, flight_time)
+                except ValueError:
+                    continue
+                return
+        raise ValueError("No sampled impact and flight times give a clear, reachable return.")
 
     def _plan_stroke_at_time(self, ball: Ball, target_pos: np.ndarray, t_h: float, flight_time: float) -> None:
         """Hit at t_h seconds after release and aim to land flight_time seconds later."""
@@ -124,15 +125,24 @@ class Robot:
         p_land = np.asarray(target_pos, dtype=float) + np.array([0.0, 0.0, BALL_RADIUS])
         v_out = (p_land - p_h) / flight_time - 0.5 * GRAVITY * flight_time
 
+        # Check the bottom of the ball as it crosses the net.
+        if not p_h[0] < TABLE.center_x < p_land[0]:
+            raise ValueError("The return must cross the net toward the target.")
+        t_net = (TABLE.center_x - p_h[0]) / v_out[0]
+        z_net = p_h[2] + v_out[2] * t_net + 0.5 * GRAVITY[2] * t_net**2
+        if z_net - BALL_RADIUS <= TABLE.top_z + NET_HEIGHT:
+            raise ValueError("The return would hit the net.")
+
+        landing = step_ball(Ball(p_h, v_out), flight_time)
+        if (landing.contact_surface != "table" or landing.ball.v[2] >= 0
+                or abs(landing.elapsed - flight_time) > 1e-8):
+            raise ValueError("The return must land on the target while descending.")
+
         # 3. paddle normal, face-center position and velocity at impact
         dv = v_out - v_in
         dv_norm = np.linalg.norm(dv)
         if dv_norm < 1e-9:
-            # the ball is already going to hit the target with its current trajectory
-            self.t_h = t_h
-            self.q_h = self.q_0.copy()
-            self.q_hdot = np.zeros_like(self.q_h)
-            return
+            raise ValueError("This arc would reach the target without a paddle strike.")
         n_d = dv / dv_norm
         p_paddle = p_h - BALL_RADIUS * n_d
         v_paddle = (v_in @ n_d + dv_norm / (1 + PADDLE_RESTITUTION)) * n_d
