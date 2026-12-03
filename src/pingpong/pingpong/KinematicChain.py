@@ -155,8 +155,12 @@ def parse_HTML(node, html, baseframe, tipframe):
             lower, upper = joint.limit.lower, joint.limit.upper
             bounds = (lower if lower is not None else -np.inf,
                       upper if upper is not None else np.inf)
+        speed_limit = np.inf
+        if joint.limit is not None and joint.limit.velocity is not None:
+            speed_limit = joint.limit.velocity
         chain.insert(0, URDFStep(
-            name=joint.name, type=type, Tshift=Tshift, nlocal=nlocal, bounds=bounds))
+            name=joint.name, type=type, Tshift=Tshift, nlocal=nlocal,
+            bounds=bounds, speed_limit=speed_limit))
 
     # Return the chain.
     return chain
@@ -196,13 +200,14 @@ class JointType(enum.Enum):
 
 # Define a single step in the URDF (kinematic chain).
 class URDFStep():
-    def __init__(self, name, type, Tshift, nlocal, bounds=(-np.inf, np.inf)):
+    def __init__(self, name, type, Tshift, nlocal, bounds=(-np.inf, np.inf), speed_limit=np.inf):
         # Store the permanent/fixed/URDF data.
         self.name   = name      # Joint name
         self.type   = type      # Joint type (per above enumeration)
         self.Tshift = Tshift    # Fixed transform w.r.t. previous frame
         self.nlocal = nlocal    # Joint axis in this local frame
         self.bounds = bounds    # URDF joint position limits
+        self.speed_limit = speed_limit  # Maximum absolute joint velocity
 
         # Match against the joint numbers
         self.dof    = None      # Joint DOF number (or None if FIXED)
@@ -256,8 +261,9 @@ class KinematicChain():
                 step.dof = dof          # Mark the active dof number
                 dof += 1                # Increment the dof number
         self.dofs = dof
-        active_bounds = [step.bounds for step in self.chain if step.dof is not None]
-        self.position_bounds = np.array(active_bounds).reshape(dof, 2)
+        active_steps = [step for step in self.chain if step.dof is not None]
+        self.position_bounds = np.array([step.bounds for step in active_steps]).reshape(dof, 2)
+        self.speed_limits = np.array([step.speed_limit for step in active_steps])
         info(node, "URDF has %d steps, %d active DOFs:" %
              (self.steps, self.dofs))
 
