@@ -49,7 +49,8 @@ _ShotCandidate = tuple[float, np.ndarray, np.ndarray]  # (t_h, q_h, q_hdot)
 
 
 def _sample_joint_spline(duration, q_start, q_end, qdot_start, qdot_end) -> tuple[np.ndarray, np.ndarray]:
-    times = np.arange(round(duration / SIM_DT))[:, None] * SIM_DT
+    sample_dt = SIM_DT / 2
+    times = np.arange(round(duration / sample_dt))[:, None] * sample_dt
     return spline5(times, duration, q_start, q_end, qdot_start, qdot_end, 0, 0)
 
 
@@ -78,7 +79,7 @@ def _candidate_hit_times(ball: Ball) -> list[float]:
     times = []
     for tick in range(1, int(np.ceil(first_contact_time / SIM_DT))):
         t = tick * SIM_DT
-        if t < first_contact_time and MIN_HIT_X <= ball.p[0] + ball.v[0] * t <= MAX_HIT_X:
+        if t < first_contact_time:
             times.append(t)
     if len(times) <= MAX_HIT_TIME_SAMPLES:
         return times
