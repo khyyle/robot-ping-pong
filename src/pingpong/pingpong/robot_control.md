@@ -72,18 +72,31 @@ $$
 
 where $^0|R_p$ expresses the paddle face orientation in world coordinates. At $\mathbf q_0$, we compute both faces' outward normals in world coordinates and simply choose the face with the larger dot product with $\mathbf n_d$. For a horizontal paddle, the upward-facing side is chosen when $n_{d,z}>0$ and the downward-facing side is chosen when $n_{d,z}<0$. We use the chosen face's kinematic chain throughout the stroke solve.
 
-To keep the Newton-Raphson notation clean, at iteration $i$ let $R_i={}^0|R_p(\mathbf q^{(i)})$ and $\mathbf n_i=R_i\hat z$.
-
-For our task, $J(\mathbf q)\in\mathbb R^{5\times7}$. Expressing the angular velocity in the paddle frame and selecting its $x,y$ components gives
+Since our orientation task is only 2 DOF, $J(\mathbf q)\in\mathbb R^{5\times7}$. Let $R_i={}^0|R_p(\mathbf q^{(i)})$. This can be shown concretely:
 
 $$
-\boldsymbol\omega=J_\omega\dot{\mathbf q}
-\quad\Longrightarrow\quad
-A R_i^T\boldsymbol\omega=A R_i^T J_\omega\dot{\mathbf q},
-\qquad A=\begin{bmatrix}1&0&0\\0&1&0\end{bmatrix}.
+\begin{aligned}
+\mathbf x_{\mathrm{orient}}(\mathbf q) &= \mathbf n(\mathbf q)\\
+\implies \dot{\mathbf x}_{\mathrm{orient}} &= \dot{\mathbf n}= \boldsymbol\omega\times\mathbf n. \\
+R^T\dot{\mathbf n}
+&= R^T(\boldsymbol\omega\times\mathbf n)\\
+&= (R^T\boldsymbol\omega)\times(R^T\mathbf n)\\
+&= (\omega_x^p,\omega_y^p,\omega_z^p)^T\times(0,0,1)^T\\
+&= (\omega_y^p,-\omega_x^p,0)^T.
+\end{aligned}
 $$
 
-Applying Newton-Raphson, we solve for the joint increment $\Delta\mathbf q$ that corrects the face-center and pointing errors.
+Thus, spin about the z-axis can be left free. Using the selection matrix $A=\begin{bmatrix}1&0&0\\0&1&0\end{bmatrix}$, the angular Jacobian is hence
+
+$$
+\begin{aligned}
+\boldsymbol\omega &= J_\omega\dot{\mathbf q},\\
+\begin{bmatrix}\omega_x^p\\\omega_y^p\end{bmatrix}
+&= A R^T\boldsymbol\omega = A R^T J_\omega\dot{\mathbf q}.
+\end{aligned}
+$$
+
+Assembling the orientation task with the position task we have
 
 $$
 \underbrace{\begin{bmatrix}
@@ -101,16 +114,15 @@ $$
 This gives the newton raphson joint update:
 
 $$
-\Delta\mathbf q = J(\mathbf q^{(i)})^\dagger e_i,
+ \Delta\mathbf q = J(\mathbf q^{(i)})^\dagger e_i,
 \qquad \mathbf q^{(i+1)} = \mathbf q^{(i)} + c\,\Delta\mathbf q, \qquad 0 < c \leq 1.
 $$
 
-Once the face center and normal match their targets within tolerance, take $\mathbf q_h$ as the solution.
+Once the face center and normal match their targets within tolerance, take $\mathbf q_h$ as the solution. At impact we command the face-center velocity $\mathbf v_\text{paddle}$ and zero tilt rates about paddle $x$ and $y$.
 
 $$
-J(\mathbf q_h)\dot{\mathbf q}_h = \dot{\mathbf x}_d(t_h)
-\qquad \implies \qquad
-\boxed{\dot{\mathbf q}_h = J(\mathbf q_h)^\dagger \dot{\mathbf x}_d(t_h).}
+\boxed{\dot{\mathbf q}_h = J(\mathbf q_h)^\dagger
+\begin{bmatrix}\mathbf v_\text{paddle}\\0\\0\end{bmatrix}.}
 $$
 
 We can finally define the joint trajectory via a quintic function with the following endpoint conditions.
