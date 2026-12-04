@@ -24,7 +24,7 @@ from .KinematicChain import KinematicChain
 from utils.TrajectoryUtils import spline5
 from utils.TransformHelpers import Rotn, eR, ep, pxyz, Transform_from_Rp
 
-RECOVERY_TIME = 0.55  # impact to rest at home (s)
+RECOVERY_TIME = 2  # impact to rest at home (s)
 
 
 ANGLE_OVERSHOOT_WEIGHT = 2
