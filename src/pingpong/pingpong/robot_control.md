@@ -6,15 +6,7 @@ This file provides a derivation for the ping pong shot trajectory
 
 ### Ball logistics
 
-Vectors are expressed in `panda_link0` unless paddle coordinates are indicated. The planner
-uses the time to the floor as a bound and calls `step_ball` to find the first table, net,
-or floor contact. It samples up to eight times on the 10 ms simulator grid before that
-contact. If the ball crosses the original plane at $x=0.55$ m during this interval, the
-planner also includes the nearest eligible tick to that crossing. It tries the sampled
-times in order of the ball's distance from that plane.
-
-At each candidate impact time $t_h$, the kinematic equations give the ball's center
-$\mathbf p_h$ and incoming velocity $\mathbf v^-$.
+Vectors are expressed in `panda_link0` unless paddle coordinates are indicated. At each candidate impact time $t_h$, the kinematic equations give the ball's center $\mathbf p_h$ and incoming velocity $\mathbf v^-$.
 
 $$ 
 \mathbf p_h = \mathbf p_0 + \mathbf v_0 t_h + \frac{1}{2} \mathbf g t_h^2, \qquad \boxed{\mathbf v^- = \mathbf v_0 + \mathbf g t_h}.
@@ -28,12 +20,6 @@ $$
 \implies \mathbf v^+ &= \frac{\mathbf p_L - \mathbf p_h}{T} - \frac{1}{2} \mathbf g T.
 \end{aligned}
 $$
-
-For each impact time, the planner tries return durations of 0.70, 0.50, 0.90, 0.30, and
-1.10 seconds. It checks that the bottom of the ball clears the net and that the first
-return contact is a descending table landing at time $T$. It then solves for the arm's
-impact pose and velocity. The first pair with a converged pose inside the URDF joint
-position limits is selected. This limit check covers the impact angles.
 
 ### Paddle velocity at impact
 

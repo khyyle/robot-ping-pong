@@ -167,6 +167,37 @@ def _check_paddle_collision(ball: Ball, start: Paddle, end: Paddle, dt: float) -
 ##################
 # public functions
 
+def check_net_collision(ball: Ball, dt: float) -> BallStep | None:
+    """
+    Find contact with the net during free flight.
+
+    Parameters
+    ----------
+    ball: Ball
+        Ball state at the start of the interval.
+    dt: float
+        Duration to check in seconds.
+
+    Returns
+    -------
+    BallStep | None
+        The ball state at net contact, or None if no contact occurs.
+    """
+    # require the ball to actually be traveling towards the net
+    if ball.v[0] == 0:
+        return None
+    # restrict to the current time interval, also avoiding negative times
+    t = (TABLE.center_x - ball.p[0]) / ball.v[0]
+    if not 0 < t <= dt:
+        return None
+
+    position = _ball_position_at(ball.p, ball.v, t)
+    _, y, z = position
+    within_width = abs(y - TABLE.center_y) <= TABLE.width / 2 + NET_OVERHANG
+    overlaps_height = TABLE.top_z - BALL_RADIUS <= z <= TABLE.top_z + NET_HEIGHT + BALL_RADIUS
+    if within_width and overlaps_height:
+        return BallStep(Ball(position, ball.v + t * GRAVITY), t, "net")
+    return None
 
 
 def step_ball(
@@ -206,23 +237,9 @@ def step_ball(
                 )
                 collisions.append(collision)
 
-    # check net collision
-    if ball.v[0] != 0:
-        # check clearance over the net when the ball crosses over table center
-        t = (TABLE.center_x - ball.p[0]) / ball.v[0]
-        if 0 < t <= dt:
-            ball_position = _ball_position_at(ball.p, ball.v, t)
-            y, z = ball_position[1:]
-
-            within_net_width = abs(y - TABLE.center_y) <= TABLE.width / 2 + NET_OVERHANG
-            overlaps_net_height = TABLE.top_z - BALL_RADIUS <= z <= TABLE.top_z + NET_HEIGHT + BALL_RADIUS
-            if within_net_width and overlaps_net_height:
-                collision = BallStep(
-                    Ball(ball_position, ball.v + t*GRAVITY), 
-                    elapsed=t, 
-                    contact_surface="net"
-                )
-                collisions.append(collision)
+    collision = check_net_collision(ball, dt)
+    if collision is not None:
+        collisions.append(collision)
     
     # check paddle collision
     for start_paddle, end_paddle in paddle_intervals:
