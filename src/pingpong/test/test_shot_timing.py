@@ -96,7 +96,8 @@ def test_successful_candidate_leaves_selected_stroke_intact(sim):
     selected_speeds = robot.q_hdot.copy()
 
     short_feed = Ball(np.array([1.35, 0.0, 0.40]), sim.scene.release.v)
-    angles, speeds = robot._plan_stroke_at_time(short_feed, sim.scene.target, 0.34, 0.70)
+    incoming = step_ball(short_feed, 0.34).ball
+    angles, speeds = robot._solve_impact(incoming, sim.scene.target, 0.70)
     assert angles.shape == speeds.shape == (7,)
     assert robot.t_h == selected_time
     np.testing.assert_array_equal(robot.q_h, selected_angles)
