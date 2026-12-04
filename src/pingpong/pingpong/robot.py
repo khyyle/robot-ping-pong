@@ -17,7 +17,7 @@ from std_msgs.msg import Header
 import tf2_ros
 
 from .simulation.physics import Ball, Paddle, GRAVITY, PADDLE_RESTITUTION, step_ball
-from .simulation.environment import BALL_RADIUS, FLOOR_Z, SIM_DT, TABLE
+from .simulation.environment import BALL_RADIUS, SIM_DT, TABLE
 
 from .KinematicChain import KinematicChain
 
@@ -66,25 +66,24 @@ def _candidate_hit_times(ball: Ball) -> list[float]:
     Returns
     -------
     list[float]
-        Times in seconds after release, earliest first, when the ball's
-        x position lies between MIN_HIT_X and MAX_HIT_X.
+        Times in seconds after release, earliest first
     """
-    # The time to the floor bounds the search. A table or net contact can end it earlier.
-    height = max(0.0, ball.p[2] - BALL_RADIUS - FLOOR_Z)
-    g = -GRAVITY[2]
-    vz = ball.v[2]
-    floor_time = (vz + np.sqrt(vz**2 + 2 * g * height)) / g
-    first_contact_time = step_ball(ball, floor_time).elapsed
+    # search over the full interval by passing np.inf
+    first_contact_time = step_ball(ball, np.inf).elapsed
 
-    times = []
-    for tick in range(1, int(np.ceil(first_contact_time / SIM_DT))):
-        t = tick * SIM_DT
-        if t < first_contact_time:
-            times.append(t)
-    if len(times) <= MAX_HIT_TIME_SAMPLES:
-        return times
-    indices = np.linspace(0, len(times) - 1, MAX_HIT_TIME_SAMPLES)
-    return [times[round(i)] for i in indices]
+    last_tick = int(first_contact_time / SIM_DT)
+
+    # paddle must hit strictly before first surface contact.
+    if last_tick * SIM_DT >= first_contact_time:
+        last_tick -= 1
+
+    # if there are more ticks than samples, return an evenly spaced list of times
+    if last_tick > MAX_HIT_TIME_SAMPLES:
+        ticks = np.linspace(1, last_tick, MAX_HIT_TIME_SAMPLES)
+        return [round(tick) * SIM_DT for tick in ticks]
+
+    # otherwise, return times with their nominal increments
+    return [tick * SIM_DT for tick in range(1, last_tick + 1)]
 
 
 def _outgoing_velocity(hit_pos: np.ndarray, target_pos: np.ndarray, flight_time: float) -> np.ndarray:
