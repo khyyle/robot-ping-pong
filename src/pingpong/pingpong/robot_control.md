@@ -54,7 +54,7 @@ $$
 >Note that frictionless collisions give $\mathbf v_\perp^T \mathbf n_d = 0 \implies(\mathbf v_\text{contact} + v_\perp)^T \mathbf n_d = \mathbf v_\text{contact}^T \mathbf n_d$.
 
 
-### Joint Trajectory
+### Position and velocity tasks
 
 We want to find the joint position $\mathbf q_h$ and velocity $\dot{\mathbf q}_h$ at impact. The three DOF for the face center and two for the direction of its unit normal give a five-DOF task. Both targets are given in world coordinates.
 
@@ -96,26 +96,67 @@ $$
 \end{aligned}
 $$
 
-Assembling the orientation task with the position task we have
+### Null task
+We want our arm to avoid singular positions so that we can plan an efficient and natural stroke. Consider the following cost functions:
 
 $$
-\underbrace{\begin{bmatrix}
-J_v \\
-A R_i^T J_\omega
-\end{bmatrix}}_{J(\mathbf q^{(i)})}
-\,\Delta\mathbf q
-\approx
-\underbrace{\begin{bmatrix}
-\mathbf p_\text{paddle} - \mathbf p(\mathbf q^{(i)}) \\
+\begin{align}
+C(q) &= \sigma_{min}(J(q)) \\
+C(q) &= \kappa(J) = \frac{\sigma_{max}(J(q))}{\sigma_{min}(J(q))}
+\end{align}
+$$
+It seems that we can achieve this goal by either maximizing (1), or minimizing (2)--this is not the case. Consider two strokes with $\kappa_1 = 10 / 1$ and $\kappa_2 = 1 / .1$ respectively. Using (2), both strokes are the same. But if we want a more efficient stroke, we'd likely prefer stroke 1, as we can command more velocity in the weakest direction and hence have the ability to satisfy our primary task using lesser joint speeds. This directly motivates the usage of (1). 
+
+Taking this one step further, lets ask the question: can maximizing $\sigma_{min}$ irrespective of its initial value give us a less "optimal" stroke? Intuitively, increasing $\sigma_{min}$ doesnt necessarily guarantee that all other singular directions stay the same or grow larger. Though determining an "optimal" stroke here becomes subjective--a stroke with, say, with $\sigma_1 = 10, \sigma_2 = 1$ may actually be more optimal than $\sigma_1 = 3, \sigma_2 = 2$ despite having a lesser $\sigma_{min}$. Its "optimality" depends on the commanded task velocities, which are dependent upon the incoming shot. This motivates the following cost function 
+
+$$
+C(q) = \frac{1}{5} \sum_{i=1}^5 \frac{1}{\sigma_i(J(q))^2}
+$$
+
+Now as $\sigma_i \rightarrow 0$, $C(q) \rightarrow \infty$ so large singular values cannot compensate for small singular values. This rewards capability in every direction, and gives an even greater reward for improving a weak direction. Writing the secondary task, we have
+$$
+\begin{align*}
+\dot{q_s} &= -\lambda \, \nabla C(q) \\
+&= \frac{2 \lambda}{5} \sum_{i=1}^5 \sigma_i^{-3} \nabla \sigma_i \\
+\end{align*}
+$$
+Where $\nabla \sigma_i$ can be derived as follows:
+$$
+\begin{align*}
+J v_i &= \sigma_i u_i \\
+\implies (J v_i)' &= (\sigma_i u_i)' \\
+J' v_i + J v_i' &= \sigma_i' u_i + \sigma_i u_i' \\
+\implies u_i^T J' v_i + (u^T J) v_i' &= 1 \sigma_i' + \sigma_i u_i^T u_i' \\
+u_i^T J' v_i + (\sigma_i v_i^T) v_i' &= \sigma_i' + (0) \\
+u_i^T J' v_i &= \sigma_i' 
+\end{align*}
+$$
+Written explicitly, we have 
+$$
+\begin{align*}
+\dot{q_p} &= J_p^{\dagger} \dot{x_p} \\
+\dot{q_s} &= - \lambda \nabla C(q) \\
+\dot{q} &= \dot{q_p} + (I - J_p^{\dagger}J_p)\dot{q_s}
+\end{align*}
+$$
+
+### Newton Raphson
+
+At iteration $i$, let $J_{p,i}=J_p(\mathbf q^{(i)})$ be the primary task jacobian. For step size $c$ and the null task the Newton-Raphson joint update is therefore
+
+$$
+\begin{align*}
+\mathbf q^{(i+1)}
+&= \mathbf q^{(i)} + c\,\dot{\mathbf q}^{(i)} \\
+&= \mathbf q^{(i)} + c\left(
+J_{p,i}^{\dagger}
+\begin{bmatrix}
+\mathbf p_{\text{paddle}}-\mathbf p(\mathbf q^{(i)}) \\
 A R_i^T(\mathbf n_i \times \mathbf n_d)
-\end{bmatrix}}_{e_i}.
-$$
-
-This gives the newton raphson joint update:
-
-$$
- \Delta\mathbf q = J(\mathbf q^{(i)})^\dagger e_i,
-\qquad \mathbf q^{(i+1)} = \mathbf q^{(i)} + c\,\Delta\mathbf q, \qquad 0 < c \leq 1.
+\end{bmatrix}
+- \lambda\bigl(I-J_{p,i}^{\dagger}J_{p,i}\bigr)\nabla C(\mathbf q^{(i)})
+\right).
+\end{align*}
 $$
 
 Once the face center and normal match their targets within tolerance, take $\mathbf q_h$ as the solution. At impact we command the face-center velocity $\mathbf v_\text{paddle}$ and zero tilt rates about paddle $x$ and $y$.
@@ -125,6 +166,7 @@ $$
 \begin{bmatrix}\mathbf v_\text{paddle}\\0\\0\end{bmatrix}.}
 $$
 
+### Joint trajectory
 We can finally define the joint trajectory via a quintic function with the following endpoint conditions.
 
 $$
