@@ -41,8 +41,8 @@ IK_TOLERANCE = 1e-6   # stacked position (m) / orientation (rad) error norm
 IK_MAX_ITERS = 200
 IK_STEP = 1.0         # Newton-Raphson step scale c, 0 < c <= 1
 
-SLIDE_WEIGHT = 0.03        # below 1, IK prefers moving the arm over the contact point
-MAX_CONTACT_OFFSET = 0.08  # keep contact 1 cm inside the paddle's edge (m)
+SLIDE_WEIGHT = 0.1
+MAX_CONTACT_OFFSET = 0.08
 
 
 _ShotCandidate = tuple[float, np.ndarray, np.ndarray]  # (t_h, q_h, q_hdot)
