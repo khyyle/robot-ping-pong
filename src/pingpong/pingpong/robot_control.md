@@ -131,7 +131,7 @@ u_i^T J' v_i + (\sigma_i v_i^T) v_i' &= \sigma_i' + (0) \\
 u_i^T J' v_i &= \sigma_i' 
 \end{align*}
 $$
-Written explicitly, we have 
+In summary, our tasks are:
 $$
 \begin{align*}
 \dot{q_p} &= J_p^{\dagger} \dot{x_p} \\

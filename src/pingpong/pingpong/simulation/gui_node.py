@@ -5,13 +5,13 @@
 
     Node:           /shot_gui
 
-    Service client: /pingpong/run           std_srvs/srv/Trigger
-                        request a shot / simulation run on click
+    Service client: /pingpong/run           std_srvs/srv/SetBool
+                        False runs the selected shot, True runs the demo.
     
     Subscribe:      /pingpong/release_velocity   geometry_msgs/msg/Vector3
                         Selected velocity in the robot base frame (m/s).
                     /pingpong/shot_result   std_msgs/msg/String
-                        Display the final shot outcome. 
+                        Display planning progress and the latest outcome.
 """
 
 import signal
@@ -23,79 +23,72 @@ from PyQt5.QtCore import QTimer
 from PyQt5.QtWidgets import QApplication, QLabel, QPushButton, QVBoxLayout, QWidget
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
+from rclpy.task import Future
 from std_msgs.msg import String
-from std_srvs.srv import Trigger
+from std_srvs.srv import SetBool
 
 
 
 class ShotGUI(Node):
     def __init__(self, name: str):
         super().__init__(name)
-        self.run_client = self.create_client(Trigger, '/pingpong/run')
+        self.run_client = self.create_client(SetBool, '/pingpong/run')
 
         self.app = QApplication([])
         self.window = QWidget()
         self.window.setWindowTitle('Ping-pong sim')
         self.window.setMinimumWidth(300)
+        self.window.setMinimumHeight(220)
 
         self.velocity_readout = QLabel('Waiting for release velocity...')
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.create_subscription(Vector3, '/pingpong/release_velocity', self.show_release_velocity, qos)
 
         self.button = QPushButton('Run shot')
-        self.button.clicked.connect(self.request_shot)
+        self.button.clicked.connect(lambda: self.request_shot(False))
         self.status = QLabel('Ready.')
         self.status.setWordWrap(True)
-        self.create_subscription(String, "/pingpong/shot_result", self.show_shot_result, 1)
+        self.create_subscription(String, "/pingpong/shot_result",
+                                 lambda msg: self.status.setText(msg.data), 10)
 
         self.pending_shot = None
+
+        self.demo_button = QPushButton('Demo')
+        self.demo_button.clicked.connect(lambda: self.request_shot(True))
 
         layout = QVBoxLayout(self.window)
         layout.addWidget(QLabel('Release velocity (m/s):'))
         layout.addWidget(self.velocity_readout)
         layout.addWidget(self.button)
+        layout.addWidget(self.demo_button)
         layout.addWidget(self.status)
         
         self.window.show()
 
-    def request_shot(self):
-        if not self.button.isEnabled():
+    def request_shot(self, demo: bool = False) -> None:
+        if self.pending_shot is not None:
             return
         if not self.run_client.service_is_ready():
             self.status.setText('Simulation node unavailable.')
             return
 
         self.button.setEnabled(False)
+        self.demo_button.setEnabled(False)
+        if demo:
+            self.demo_button.setText('Running demo…')
         self.status.setText('Planning...')
-        self.pending_shot = self.run_client.call_async(Trigger.Request())
-        self.pending_shot.add_done_callback(self.shot_started)
+        self.pending_shot = self.run_client.call_async(SetBool.Request(data=demo))
+        self.pending_shot.add_done_callback(self.finish_run)
 
-    def shot_started(self, future):
-        # A result may have arrived before this reply.
-        if future is not self.pending_shot:
-            return
+    def finish_run(self, future: Future) -> None:
         self.pending_shot = None
-        try:
-            response = future.result()
-        except Exception as exc:
-            self.finish_shot(f'Could not start shot: {exc}')
-            return
-
-        if response.success:
-            self.status.setText('Shot running...')
-        else:
-            self.finish_shot(response.message)
-
-    def finish_shot(self, message):
-        future = self.pending_shot
-        self.pending_shot = None
-        if future is not None:
-            self.run_client.remove_pending_request(future)
         self.button.setEnabled(True)
-        self.status.setText(message)
-
-    def show_shot_result(self, msg: String) -> None:
-        self.finish_shot(msg.data)
+        self.demo_button.setEnabled(True)
+        self.demo_button.setText('Demo')
+        try:
+            self.status.setText(future.result().message)
+        except Exception as exc:
+            self.status.setText(f'Could not run shot: {exc}')
 
     def show_release_velocity(self, velocity: Vector3) -> None:
         speed = hypot(velocity.x, velocity.y, velocity.z)

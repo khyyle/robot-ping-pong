@@ -5,26 +5,28 @@
     
     Node:           /sim
     
-    Service server: /pingpong/run           std_srvs/srv/Trigger
-                    Start a shot with the current feed and target
+    Service server: /pingpong/run           std_srvs/srv/SetBool
+                    False runs the current feed, True runs the demo. Replies after the run.
                     
     Publish:        /pingpong/shot_result   std_msgs/msg/String
-                        Shot outcome.
+                        Planning progress and shot outcomes.
 """
 
 from enum import Enum
-from asyncio import Future
 
 import numpy as np
 import rclpy
+from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.node import Node
+from rclpy.task import Future
 from std_msgs.msg import String
-from std_srvs.srv import Trigger
+from std_srvs.srv import SetBool
 
-from ..robot import Robot
+from ..robot import RECOVERY_TIME, Robot
 from .physics import Ball, Paddle, step_ball
 from .environment import SIM_DT, TARGET_RADIUS
 from .shot_scene import ShotScene
+from .shot_library import DEMO_SHOTS, Shot
 
 
 class SimStage(Enum):
@@ -32,13 +34,14 @@ class SimStage(Enum):
     
     # the simulation has started and the ball is enroute to the paddle
     # event: ball hits the paddle. result: apply impact, set RETURNING
-    # event: ball hits table, net, or floor. result: set CHOOSING
+    # event: ball hits table, net, or floor. result: set RECOVERING
     INCOMING = 1 
 
     # the ball has been hit by the paddle
-    # event: ball lands on the table. result: determine if hit target, set CHOOSING
-    # event: ball hits the net or floor. result: missed, set CHOOSING
+    # event: ball lands on the table. result: determine if hit target, set RECOVERING
+    # event: ball hits the net or floor. result: missed, set RECOVERING
     RETURNING = 2
+    RECOVERING = 3  # The ball has landed and the arm is finishing its stroke.
 
 
 class SimNode(Node):
@@ -60,62 +63,101 @@ class SimNode(Node):
         self.previous_paddle: tuple[Paddle, Paddle]
         self.stroke_time = 0.0  # seconds since release
 
-        self.shot_result_pub = self.create_publisher(String, "/pingpong/shot_result", 1)
-        self.create_service(Trigger, "/pingpong/run", self.start_shot)
+        self.landed: Future
+        self.recovered: Future | None = None
+        self.shot_result_pub = self.create_publisher(String, "/pingpong/shot_result", 10)
+        self.create_service(SetBool, "/pingpong/run", self.run_shots, callback_group=ReentrantCallbackGroup())
         self.dt = SIM_DT
         self.timer = self.create_timer(self.dt, self.update)
 
-    def start_shot(self, _request: Trigger.Request,
-                   response: Trigger.Response) -> Trigger.Response:
-        """
-        Start a shot with the configured release position and velocity.
-
-        Parameters
-        ----------
-        _request: Trigger.Request
-            The message ROS delivers when /pingpong/run is called. Empty by default.
-        response: Trigger.Response
-            A blank reply supplied by ROS. This function populates its success flag
-            and message.
-        
-        Returns
-        -------
-        Trigger.Response
-            Result of the call
-
-        """
-        if self.stage != SimStage.CHOOSING:
-            response.success = False
+    async def run_shots(self, request: SetBool.Request, response: SetBool.Response) -> SetBool.Response:
+        # an active run owns the arm until its last shot has finished
+        if self.recovered is not None:
             response.message = "A shot is already running."
             return response
 
-        release = self.scene.release
-        shot = Ball(release.p.copy(), release.v.copy())
-        try:
-            self.robot.plan_stroke(shot, self.scene.target)
-        except ValueError as exc:
-            self.get_logger().warning(f"Stroke planning failed: {exc}")
-            response.success = False
-            response.message = str(exc)
-            return response
+        
+        # gui_node sends True for demo, False for interactive shots
+        shots: tuple[Shot, ...]
+        if request.data == True:
+            shots = DEMO_SHOTS
+        else:
+            shots = (Shot("Interactive shot", tuple(self.scene.release.p),
+                          tuple(self.scene.release.v), tuple(self.scene.target)),)
 
-        # The first tick needs the paddle at both ends of the interval [0, dt].
+        def report(shot: Shot, completed: int, message: str) -> str:
+            if request.data:
+                message = f"{completed}/{len(shots)} completed | {shot.name}: {message}"
+            self.shot_result_pub.publish(String(data=message))
+            return message
+
+        # save values so we can reset to old interactive state when the shot finishes
+        interactive_release, interactive_target = self.scene.release, self.scene.target
+        
+        # initialize success: we'll flip this to false should the shot fail at any point
+        response.success = True
+        try:
+            for completed, shot in enumerate(shots):
+                self.recovered = Future()
+                report(shot, completed, "Planning...")
+
+                try:
+                    self._start_shot(shot)
+                except ValueError as exc:
+                    response.success = False
+                    result = f"Stroke planning failed: {exc}"
+                    
+                    # the arm never started its stroke, so recovery is already complete
+                    self.recovered.set_result(None)
+                else:
+                    report(shot, completed, "Shot running...")
+                    result = await self.landed
+
+                # show the result as soon as it's known, then wait for the arm to return home
+                response.message = report(shot, completed + 1, result)
+                self.get_logger().info(response.message)
+                await self.recovered
+
+        finally:
+            # allow new requests and restore the RViz controls when the run ends
+            self.recovered = None
+            self.scene.release, self.scene.target = interactive_release, interactive_target
+            self.scene.enable_shot_editing()
+        return response
+
+    def _start_shot(self, shot: Shot) -> None:
+        """Plan and launch one shot from its release parameters."""
+        # show the selected release and target while the robot plans its stroke
+        ball = Ball(np.array(shot.position), np.array(shot.velocity))
+        target = np.array(shot.target)
+        self.scene.release, self.scene.target = ball, target
+        self.scene.enable_shot_editing() # so demo shots show ball velocity arrow during planning
+        self.robot.plan_stroke(ball, target)
+
+        # run_shots waits on this future for the landing result from update()
+        self.landed = Future()
+        self.target = target
+
+        # sample both paddle faces at release so the first tick can check for contact
         self.stroke_time = 0.0
         self.previous_paddle = self.robot.update(self.stroke_time)
-        self.ball = shot
-        self.scene.start_flight(shot.p)
-        self.stage = SimStage.INCOMING
 
-        # let the caller know the shot started
-        response.success = True
-        response.message = "Shot started."
-        return response
+        # the sim will update the 'self' parameters
+        self.ball = ball
+        self.scene.show_release(ball, target)
+        self.stage = SimStage.INCOMING
 
     def update(self) -> None:
         # Keep sampling the robot through its recovery even if the ball has landed.
         dt = self.dt
         self.stroke_time += dt
         front_face, back_face = self.robot.update(self.stroke_time)
+
+        if self.stage == SimStage.RECOVERING:
+            if self.stroke_time >= self.robot.t_h + RECOVERY_TIME:
+                self.stage = SimStage.CHOOSING
+                self.recovered.set_result(None)
+            return
 
         if self.stage != SimStage.CHOOSING:
             if self.stage == SimStage.INCOMING:
@@ -139,26 +181,19 @@ class SimNode(Node):
             
             # update state
             self.ball = step.ball
+            self.scene.show_ball(self.ball.p)
 
             # collision other than paddle was detected, with the table or ground
             if step.contact_surface is not None:
                 if self.stage == SimStage.RETURNING and step.contact_surface == "table":
-                    target_error = np.linalg.norm(self.ball.p[:2] - self.scene.target[:2])
+                    target_error = np.linalg.norm(self.ball.p[:2] - self.target[:2])
                     outcome = "Target hit" if target_error <= TARGET_RADIUS else "Target missed"
                     result = f"{outcome}. Landing was {target_error:.3f} m from target center."
                 else:
                     result = f"Shot missed. Ball hit the {step.contact_surface}."
 
-                self.finish_shot(result)
-            else:
-                self.scene.show_ball(self.ball.p)
-
-    def finish_shot(self, result: str) -> None:
-        """Report the final contact and reset the ball for the next run."""
-        self.get_logger().info(result)
-        self.shot_result_pub.publish(String(data=result))
-        self.stage = SimStage.CHOOSING
-        self.scene.enable_shot_editing()
+                self.stage = SimStage.RECOVERING
+                self.landed.set_result(result)
 
     def shutdown(self) -> None:
         self.scene.shutdown()

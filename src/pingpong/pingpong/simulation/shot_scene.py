@@ -29,12 +29,8 @@ from .environment import (
     BALL_RADIUS, FLOOR_Z, FRAME_ID, NET_HEIGHT, NET_OVERHANG, TABLE,
     TARGET_RADIUS,
 )
+from .shot_library import DEFAULT_SHOT
 from .physics import Ball
-
-
-DEFAULT_RELEASE_POSITION = (TABLE.near_x + 0.55, TABLE.center_y, TABLE.top_z + 0.35)
-DEFAULT_RELEASE_VELOCITY = (-2.0, 0.0, 1.3)  # m/s, toward the robot and upward
-DEFAULT_TARGET = (TABLE.center_x + TABLE.length / 4, TABLE.center_y, TABLE.top_z)
 
 VELOCITY_ARROW_SECONDS = 0.1  # 1 m/s is drawn as 0.1 m
 TABLE_THICKNESS = 0.025
@@ -48,11 +44,9 @@ def _can_place_target(x: float, y: float) -> bool:
 
 
 class ShotScene:
-    """Own the RViz markers and the release and target selected between shots."""
-
     def __init__(self, node: Node) -> None:
-        self.release = Ball(np.array(DEFAULT_RELEASE_POSITION), np.array(DEFAULT_RELEASE_VELOCITY))
-        self.target = np.array(DEFAULT_TARGET)
+        self.release = Ball(np.array(DEFAULT_SHOT.position), np.array(DEFAULT_SHOT.velocity))
+        self.target = np.array(DEFAULT_SHOT.target)
 
         # ping pong table marker
         tabletop = Marker()
@@ -154,6 +148,9 @@ class ShotScene:
         self._publisher.publish(self._scene)
         self._velocity_pub.publish(Vector3_from_v(self.release.v))
 
+    def publish_release_velocity(self, velocity: np.ndarray) -> None:
+        self._velocity_pub.publish(Vector3_from_v(velocity))
+
     def _move_handle(self, feedback: InteractiveMarkerFeedback) -> None:
         """movement logic for target, ball, and velocity arrow"""
         position = p_from_Point(feedback.pose.position)
@@ -179,7 +176,7 @@ class ShotScene:
             self.release.v = (position - self.release.p) / VELOCITY_ARROW_SECONDS
             self._publish_velocity_arrow()
 
-    def start_flight(self, position: np.ndarray) -> None:
+    def show_release(self, ball: Ball, target: np.ndarray) -> None:
         # disable interactive controls and remove their movement handlers
         self._server.clear()
         self._server.applyChanges()
@@ -187,8 +184,9 @@ class ShotScene:
         # Show the ball at release and the chosen target, with the aiming arrow hidden.
         self._arrow.action = Marker.DELETE
         self._ball.action = self._target.action = Marker.ADD
-        self._target.pose.position = Point_from_p(self.target)
-        self.show_ball(position)
+        self._target.pose.position = Point_from_p(target)
+        self.show_ball(ball.p)
+        self._velocity_pub.publish(Vector3_from_v(ball.v))
 
     def show_ball(self, position: np.ndarray) -> None:
         """Display the current ball center during flight."""
