@@ -157,7 +157,7 @@ class Robot:
         1) Grid search over hit times and return flight times for both off center and
         on center contact
         2) For each candidate shot, solve robot IK via newton raphson
-        3) Select the lowest-cost stroke among the candidates with a converged IK solution
+        3) Select the lowest-cost converged stroke, or the closest IK attempt if none converged
 
         Parameters
         ----------
@@ -169,26 +169,33 @@ class Robot:
         Raises
         ------
         ValueError
-            If no sampled pair of impact and flight times yields a stroke.
+            If no IK attempt converges, after storing the closest stroke for playback.
         """
+        self.t_h = None
         candidate_strokes = []
 
         for off_center in (False, True):
             for t_h in _candidate_hit_times(ball):
                 ball_at_hit = step_ball(ball, t_h).ball
                 for flight_time in _candidate_flight_times(ball_at_hit, target_pos):
-                    try:
-                        q_h, q_hdot = self._solve_impact(ball_at_hit, target_pos, flight_time, off_center)
-                    except ValueError:
-                        continue
+                    q_h, q_hdot, error = self._solve_impact(ball_at_hit, target_pos, flight_time, off_center)
+                    candidate_strokes.append((error, (t_h, q_h, q_hdot)))
 
-                    candidate_strokes.append((t_h, q_h, q_hdot))
+        if not candidate_strokes:
+            # No impact/return time pair to try. Hold home while the ball plays out.
+            return
 
-        self.t_h, self.q_h, self.q_hdot = self._select_shot_candidate(candidate_strokes)
+        converged = [stroke for error, stroke in candidate_strokes if error < IK_TOLERANCE]
+        if not converged:
+            min_error, closest_stroke = min(candidate_strokes, key=lambda candidate: candidate[0])
+            self.t_h, self.q_h, self.q_hdot = closest_stroke
+            raise ValueError(f"Impact IK did not converge (residual {min_error:.2e}).")
+
+        self.t_h, self.q_h, self.q_hdot = self._select_shot_candidate(converged)
 
     def _solve_impact(
         self, ball_at_hit: Ball, target_pos: np.ndarray, flight_time: float, off_center: bool = False
-    ) -> tuple[np.ndarray, np.ndarray]:
+    ) -> tuple[np.ndarray, np.ndarray, float]:
         """
         Solve for the arm's q_h and q_hdot.
 
@@ -198,14 +205,9 @@ class Robot:
 
         Returns
         -------
-        tuple[np.ndarray, np.ndarray]
+        tuple[np.ndarray, np.ndarray, float]
             Joint angles within the model's position limits and joint rates
-            for the desired outgoing ball velocity.
-
-        Raises
-        ------
-        ValueError
-            If the requested shot is infeasible or unnecessary
+            for the desired outgoing ball velocity, and the remaining IK error.
         """
         p_h, v_in = ball_at_hit.p, ball_at_hit.v
         v_out = _outgoing_velocity(p_h, target_pos, flight_time)
@@ -214,7 +216,8 @@ class Robot:
         dv = v_out - v_in
         dv_norm = np.linalg.norm(dv)
         if dv_norm < 1e-9:
-            raise ValueError("This arc would reach the target without a paddle strike.")
+            # we dont need to move the paddle, the ball will hit the target
+            return self.q_0, np.zeros_like(self.q_0), 0.0
         n_d = dv / dv_norm
         p_paddle = p_h - BALL_RADIUS * n_d
         v_paddle = (v_in @ n_d + dv_norm / (1 + PADDLE_RESTITUTION)) * n_d
@@ -235,6 +238,10 @@ class Robot:
             q_h = np.append(q_h, [0.0, 0.0])  # start at the paddle center
             weights = np.append(weights, [SLIDE_WEIGHT, SLIDE_WEIGHT])
 
+        lower, upper = chain.position_bounds.T
+        best_error = np.inf
+        best_pose = None
+
         for _ in range(IK_MAX_ITERS):
             p, R, Jv, Jw = chain.fkin(q_h)
 
@@ -247,35 +254,31 @@ class Robot:
             error = np.concatenate([pos_err, rot_err])
             J = np.vstack([Jv, (R.T @ Jw)[:2]]) # propagate to paddle frame too
 
-            if np.linalg.norm(error) < IK_TOLERANCE:
+            residual = np.linalg.norm(error)
+            # Keep the closest usable iterate since Newton steps can overshoot or leave the joint limits.
+            if (residual < best_error and np.all((lower <= q_h) & (q_h <= upper))
+                    and (not off_center or np.linalg.norm(q_h[7:]) <= MAX_CONTACT_OFFSET)):
+                best_error = residual
+                best_pose = q_h[:7], J[:, :7]
+            if residual < IK_TOLERANCE:
                 break
             q_h = q_h + IK_STEP * weights * (np.linalg.pinv(J * weights) @ error)
-        else:
-            raise ValueError(
-                f"Impact IK did not converge at {np.round(p_paddle, 3)} "
-                f"(residual {np.linalg.norm(error):.2e})."
-            )
-
-        lower, upper = chain.position_bounds.T
-        if not np.all((lower <= q_h) & (q_h <= upper)):
-            raise ValueError("Impact configuration exceeds the model's joint position limits.")
-
-        if off_center and np.linalg.norm(q_h[7:]) > MAX_CONTACT_OFFSET:
-            raise ValueError("Contact point is off the paddle.")
+        
+        # no poses were within joint limits
+        if best_pose is None:
+            return self.q_0, np.zeros_like(self.q_0), np.inf
 
         # The contact point moves at v_paddle with zero tilt rate.
+        arm_angles, arm_J = best_pose
         xdot_d = np.concatenate([v_paddle, [0.0, 0.0]])
-        q_hdot = np.linalg.pinv(J[:, :7]) @ xdot_d  # sliders stay fixed
+        q_hdot = np.linalg.pinv(arm_J) @ xdot_d  # sliders stay fixed
 
-        return q_h[:7], q_hdot
+        return arm_angles, q_hdot, best_error
 
     def _select_shot_candidate(self, candidates: list[_ShotCandidate]) -> _ShotCandidate:
         """
         Of the positions that the robot arm can reach, select the most optimal shot.
         """
-        if not candidates:
-            raise ValueError("No sampled impact and flight times give a clear, reachable return.")
-
         lower_angle_limits, upper_angle_limits = self.front_chain.position_bounds.T
 
         def score(t_h, q_h, q_hdot):

@@ -38,7 +38,7 @@ class ShotGUI(Node):
         self.window = QWidget()
         self.window.setWindowTitle('Ping-pong sim')
         self.window.setMinimumWidth(300)
-        self.window.setMinimumHeight(220)
+        self.window.setMinimumHeight(320)
 
         self.velocity_readout = QLabel('Waiting for release velocity...')
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)

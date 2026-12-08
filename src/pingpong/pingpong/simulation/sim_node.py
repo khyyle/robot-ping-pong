@@ -99,19 +99,22 @@ class SimNode(Node):
         try:
             for completed, shot in enumerate(shots):
                 self.recovered = Future()
+                self.planning_error = ""
                 report(shot, completed, "Planning...")
 
                 try:
-                    self._start_shot(shot)
+                    self._plan_shot(shot)
                 except ValueError as exc:
                     response.success = False
-                    result = f"Stroke planning failed: {exc}"
-                    
-                    # the arm never started its stroke, so recovery is already complete
-                    self.recovered.set_result(None)
-                else:
-                    report(shot, completed, "Shot running...")
-                    result = await self.landed
+                    self.planning_error = f"Stroke planning failed: {exc}"
+                    if self.robot.t_h is None:
+                        response.message = report(shot, completed + 1, self.planning_error)
+                        self.get_logger().info(response.message)
+                        continue
+
+                self._start_flight(self.scene.release, self.scene.target)
+                report(shot, completed, "Shot running...")
+                result = await self.landed
 
                 # show the result as soon as it's known, then wait for the arm to return home
                 response.message = report(shot, completed + 1, result)
@@ -125,8 +128,7 @@ class SimNode(Node):
             self.scene.enable_shot_editing()
         return response
 
-    def _start_shot(self, shot: Shot) -> None:
-        """Plan and launch one shot from its release parameters."""
+    def _plan_shot(self, shot: Shot) -> None:
         # show the selected release and target while the robot plans its stroke
         ball = Ball(np.array(shot.position), np.array(shot.velocity))
         target = np.array(shot.target)
@@ -134,6 +136,7 @@ class SimNode(Node):
         self.scene.enable_shot_editing() # so demo shots show ball velocity arrow during planning
         self.robot.plan_stroke(ball, target)
 
+    def _start_flight(self, ball: Ball, target: np.ndarray) -> None:
         # run_shots waits on this future for the landing result from update()
         self.landed = Future()
         self.target = target
@@ -154,7 +157,7 @@ class SimNode(Node):
         front_face, back_face = self.robot.update(self.stroke_time)
 
         if self.stage == SimStage.RECOVERING:
-            if self.stroke_time >= self.robot.t_h + RECOVERY_TIME:
+            if self.robot.t_h is None or self.stroke_time >= self.robot.t_h + RECOVERY_TIME:
                 self.stage = SimStage.CHOOSING
                 self.recovered.set_result(None)
             return
@@ -192,6 +195,8 @@ class SimNode(Node):
                 else:
                     result = f"Shot missed. Ball hit the {step.contact_surface}."
 
+                if self.planning_error:
+                    result += f"\n{self.planning_error}"
                 self.stage = SimStage.RECOVERING
                 self.landed.set_result(result)
 
