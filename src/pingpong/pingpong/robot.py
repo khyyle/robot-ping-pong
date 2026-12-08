@@ -44,6 +44,9 @@ IK_STEP = 1.0         # Newton-Raphson step scale c, 0 < c <= 1
 SLIDE_WEIGHT = 0.1
 MAX_CONTACT_OFFSET = 0.08
 
+POSTURE_ITERS = 20
+POSTURE_STEP = 0.2
+
 
 _ShotCandidate = tuple[float, np.ndarray, np.ndarray]  # (t_h, q_h, q_hdot)
 
@@ -148,6 +151,18 @@ class Robot:
         self.pubjoint = node.create_publisher(JointState, '/joint_states', 10)
         self.tfbroad = tf2_ros.TransformBroadcaster(node)
 
+
+    def _sigma_min(self, chain, q):
+        _, R, Jv, Jw = chain.fkin(q)
+        J = np.vstack([Jv, (R.T @ Jw)[:2]])
+        return np.linalg.svd(J[:, :7], compute_uv=False)[-1]
+
+    def _sigma_min_gradient(self, chain, q):
+        h = 1e-5
+        return np.array([
+            (self._sigma_min(chain, q + h * e) - self._sigma_min(chain, q - h * e)) / (2 * h)
+            for e in np.eye(len(q))])    
+
     def plan_stroke(self, ball: Ball, target_pos: np.ndarray) -> None:
         """
         Prepares the Robot class for update() by computing and updating 
@@ -172,6 +187,7 @@ class Robot:
             If no sampled pair of impact and flight times yields a stroke.
         """
         candidate_strokes = []
+        shots = []
 
         for off_center in (False, True):
             for t_h in _candidate_hit_times(ball):
@@ -184,11 +200,28 @@ class Robot:
 
                     candidate_strokes.append((t_h, q_h, q_hdot))
 
-        self.t_h, self.q_h, self.q_hdot = self._select_shot_candidate(candidate_strokes)
+                    shots.append((ball_at_hit, flight_time))
 
-    def _solve_impact(
-        self, ball_at_hit: Ball, target_pos: np.ndarray, flight_time: float, off_center: bool = False
-    ) -> tuple[np.ndarray, np.ndarray]:
+        best = self._select_shot_candidate(candidate_strokes)
+
+        # retry the winning shot with a better pose, and keep whichever scores better
+        for i, candidate in enumerate(candidate_strokes):
+            if candidate is best:
+                index = i
+                break
+
+        ball_at_hit, flight_time = shots[index]
+        try:
+            q_h, q_hdot = self._solve_impact(
+                ball_at_hit, target_pos, flight_time, off_center=True, improve_posture=True)
+            best = self._select_shot_candidate([best, (best[0], q_h, q_hdot)])
+        except ValueError:
+            pass  # the new pose broke a limit, so keep the original
+
+        self.t_h, self.q_h, self.q_hdot = best
+
+    def _solve_impact(self, ball_at_hit: Ball, target_pos: np.ndarray, flight_time: float, off_center: bool = False,
+        improve_posture: bool = False) -> tuple[np.ndarray, np.ndarray]:
         """
         Solve for the arm's q_h and q_hdot.
 
@@ -235,7 +268,7 @@ class Robot:
             q_h = np.append(q_h, [0.0, 0.0])  # start at the paddle center
             weights = np.append(weights, [SLIDE_WEIGHT, SLIDE_WEIGHT])
 
-        for _ in range(IK_MAX_ITERS):
+        for i in range(IK_MAX_ITERS):
             p, R, Jv, Jw = chain.fkin(q_h)
 
             pos_err = ep(p_paddle, p)
@@ -247,9 +280,16 @@ class Robot:
             error = np.concatenate([pos_err, rot_err])
             J = np.vstack([Jv, (R.T @ Jw)[:2]]) # propagate to paddle frame too
 
-            if np.linalg.norm(error) < IK_TOLERANCE:
+            improving = improve_posture and i < POSTURE_ITERS
+            if np.linalg.norm(error) < IK_TOLERANCE and not improving:
                 break
-            q_h = q_h + IK_STEP * weights * (np.linalg.pinv(J * weights) @ error)
+            J_pinv = np.linalg.pinv(J * weights)
+            step = J_pinv @ error
+            if improving:
+                # spare movement only, so the paddle stays on target
+                null_space = np.eye(len(q_h)) - J_pinv @ (J * weights)
+                step = step + POSTURE_STEP * null_space @ (weights * self._sigma_min_gradient(chain, q_h))
+            q_h = q_h + IK_STEP * weights * step
         else:
             raise ValueError(
                 f"Impact IK did not converge at {np.round(p_paddle, 3)} "
