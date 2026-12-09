@@ -22,10 +22,9 @@ from .simulation.environment import BALL_RADIUS, SIM_DT, TABLE
 from .KinematicChain import KinematicChain
 
 from utils.TrajectoryUtils import spline5
-from utils.TransformHelpers import Rotn, eR, ep, pxyz, Transform_from_Rp
+from utils.TransformHelpers import ep, pxyz, Transform_from_Rp
 
 RECOVERY_TIME = 2  # impact to rest at home (s)
-
 
 ANGLE_OVERSHOOT_WEIGHT = 2
 
@@ -38,8 +37,11 @@ MAX_FLIGHT_TIME = 4.00
 FLIGHT_TIME_SAMPLES = 20
 
 IK_TOLERANCE = 1e-6   # stacked position (m) / orientation (rad) error norm
-IK_MAX_ITERS = 200
+IK_MAX_ITERS = 300
 IK_STEP = 1.0         # Newton-Raphson step scale c, 0 < c <= 1
+
+LAMBDA_SECONDARY = 0.05 # initial midpoint gain
+SECONDARY_FADE_ITERS = 200
 
 SLIDE_WEIGHT = 0.1
 MAX_CONTACT_OFFSET = 0.08
@@ -143,6 +145,9 @@ class Robot:
         self.q_0 = np.array([0.0, -0.65, 0.0, -2.15, 0.0, 1.5, 0.78]) # manually tested home configuration
         self.t_h: float | None = None                                 # time of contact
 
+        self.lower_joint_bounds, self.upper_joint_bounds = self.front_chain.position_bounds.T
+        self.q_mid = (self.lower_joint_bounds + self.upper_joint_bounds) / 2
+
         #####################################################################
         # Publish the joints and the desired frame through the sim node for RViz.
         self.pubjoint = node.create_publisher(JointState, '/joint_states', 10)
@@ -174,12 +179,11 @@ class Robot:
         self.t_h = None
         candidate_strokes = []
 
-        for off_center in (False, True):
-            for t_h in _candidate_hit_times(ball):
-                ball_at_hit = step_ball(ball, t_h).ball
-                for flight_time in _candidate_flight_times(ball_at_hit, target_pos):
-                    q_h, q_hdot, error = self._solve_impact(ball_at_hit, target_pos, flight_time, off_center)
-                    candidate_strokes.append((error, (t_h, q_h, q_hdot)))
+        for t_h in _candidate_hit_times(ball):
+            ball_at_hit = step_ball(ball, t_h).ball
+            for flight_time in _candidate_flight_times(ball_at_hit, target_pos):
+                q_h, q_hdot, error = self._solve_impact(ball_at_hit, target_pos, flight_time)
+                candidate_strokes.append((error, (t_h, q_h, q_hdot)))
 
         if not candidate_strokes:
             # No impact/return time pair to try. Hold home while the ball plays out.
@@ -194,7 +198,7 @@ class Robot:
         self.t_h, self.q_h, self.q_hdot = self._select_shot_candidate(converged)
 
     def _solve_impact(
-        self, ball_at_hit: Ball, target_pos: np.ndarray, flight_time: float, off_center: bool = False
+        self, ball_at_hit: Ball, target_pos: np.ndarray, flight_time: float,
     ) -> tuple[np.ndarray, np.ndarray, float]:
         """
         Solve for the arm's q_h and q_hdot.
@@ -226,23 +230,19 @@ class Robot:
         chain = max((self.front_chain, self.back_chain), key=lambda c: c.fkin(self.q_0)[1][:, 2] @ n_d)
 
         # Newton-Raphson for the impact configuration.
-        q_h = np.array(self.q_0, dtype=float)
+        q_h = np.concatenate((self.q_0, [0.0, 0.0])) # start at paddle center
+        weights = np.concatenate((self.front_chain.speed_limits, [SLIDE_WEIGHT, SLIDE_WEIGHT]))
+        W = np.diag(weights)
 
-        weights = np.ones(7)
-        if off_center:
-            if chain is self.front_chain:
-                chain = self.front_contact_chain
-            else:
-                chain = self.back_contact_chain
+        if chain is self.front_chain:
+            chain = self.front_contact_chain
+        else:
+            chain = self.back_contact_chain
 
-            q_h = np.append(q_h, [0.0, 0.0])  # start at the paddle center
-            weights = np.append(weights, [SLIDE_WEIGHT, SLIDE_WEIGHT])
-
-        lower, upper = chain.position_bounds.T
         best_error = np.inf
         best_pose = None
 
-        for _ in range(IK_MAX_ITERS):
+        for i in range(IK_MAX_ITERS):
             p, R, Jv, Jw = chain.fkin(q_h)
 
             pos_err = ep(p_paddle, p)
@@ -251,27 +251,48 @@ class Robot:
             n = R[:, 2] # current paddle orientation in world frame
             rot_err = (R.T @ np.cross(n, n_d))[:2] # error propagated to paddle frame
             
+            #### 
+            # primary task
             error = np.concatenate([pos_err, rot_err])
-            J = np.vstack([Jv, (R.T @ Jw)[:2]]) # propagate to paddle frame too
+            J_p = np.vstack([Jv, (R.T @ Jw)[:2]]) # propagate to paddle frame too
+            J_p_weighted = J_p @ W
+            J_p_inv = W @ np.linalg.pinv(J_p_weighted)
 
+            ####
+            # secondary task
+            N = np.eye(q_h.size) - J_p_inv @ J_p # weighted null projector
+            
+            # the gradient for cost function C(q) = 1/2 ||q - q_mid||^2
+            cost_grad = np.concatenate((q_h[:7] - self.q_mid, [0.0, 0.0]))
+            
+            ####
+            # newton raphson update
             residual = np.linalg.norm(error)
-            # Keep the closest usable iterate since Newton steps can overshoot or leave the joint limits.
-            if (residual < best_error and np.all((lower <= q_h) & (q_h <= upper))
-                    and (not off_center or np.linalg.norm(q_h[7:]) <= MAX_CONTACT_OFFSET)):
+            if residual < best_error:
                 best_error = residual
-                best_pose = q_h[:7], J[:, :7]
+                best_pose = q_h[:7], J_p[:, :7]
             if residual < IK_TOLERANCE:
                 break
-            q_h = q_h + IK_STEP * weights * (np.linalg.pinv(J * weights) @ error)
-        
-        # no poses were within joint limits
-        if best_pose is None:
-            return self.q_0, np.zeros_like(self.q_0), np.inf
 
-        # The contact point moves at v_paddle with zero tilt rate.
+            # linear schedule from LAMBDA_SECONDARY to 0 over SECONDARY_FADE_ITERS
+            # for large secondary task errors, higher order terms can change the primary contact pose
+            # this also helps near the endpoints where secondary error can be > primary error causing
+            # it to fail to converge.
+            secondary_gain = LAMBDA_SECONDARY * max(0.0, 1.0 - i / (SECONDARY_FADE_ITERS - 1))
+            q_h = q_h + IK_STEP * (J_p_inv @ error - secondary_gain * N @ (weights**2 * cost_grad))
+        
+            # require virtual joints to be on the paddle
+            paddle_offset = q_h[7:]
+            radius = np.linalg.norm(paddle_offset)
+            if radius > MAX_CONTACT_OFFSET:
+                # clamp to MAX_CONTACT_OFFSET
+                paddle_offset *= MAX_CONTACT_OFFSET / radius
+
+            # require joints to be within URDF limits
+            q_h[:7] = np.clip(q_h[:7], self.lower_joint_bounds, self.upper_joint_bounds)
+
         arm_angles, arm_J = best_pose
-        xdot_d = np.concatenate([v_paddle, [0.0, 0.0]])
-        q_hdot = np.linalg.pinv(arm_J) @ xdot_d  # sliders stay fixed
+        q_hdot = np.linalg.pinv(arm_J[:3]) @ v_paddle
 
         return arm_angles, q_hdot, best_error
 
