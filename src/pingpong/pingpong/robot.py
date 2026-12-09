@@ -26,7 +26,6 @@ from utils.TransformHelpers import ep, pxyz, Transform_from_Rp
 
 RECOVERY_TIME = 2  # impact to rest at home (s)
 
-
 ANGLE_OVERSHOOT_WEIGHT = 2
 
 MIN_HIT_X = 0.10
@@ -293,8 +292,7 @@ class Robot:
             q_h[:7] = np.clip(q_h[:7], self.lower_joint_bounds, self.upper_joint_bounds)
 
         arm_angles, arm_J = best_pose
-        xdot_d = np.concatenate([v_paddle, [0.0, 0.0]])
-        q_hdot = np.linalg.pinv(arm_J) @ xdot_d  # sliders stay fixed
+        q_hdot = np.linalg.pinv(arm_J[:3]) @ v_paddle
 
         return arm_angles, q_hdot, best_error
 

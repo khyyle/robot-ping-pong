@@ -213,11 +213,11 @@ A R_i^T(\mathbf n_i \times \mathbf n_d)
 \end{align*}
 $$
 
-Once the face center and normal match their targets within tolerance, take $\mathbf q_h$ as the solution. At impact we command the face-center velocity $\mathbf v_\text{paddle}$ and zero tilt rates about paddle $x$ and $y$.
+Once the face center and normal match their targets within tolerance, take $\mathbf q_h$ as the solution. At impact we command the face-center velocity $\mathbf v_\text{paddle}$ and let tilt rates follow from the minimum norm solution provided by the inverse
 
 $$
 \boxed{\dot{\mathbf q}_h = J(\mathbf q_h)^\dagger
-\begin{bmatrix}\mathbf v_\text{paddle}\\0\\0\end{bmatrix}.}
+\mathbf v_\text{paddle}.}
 $$
 
 ### Joint trajectory
