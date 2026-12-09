@@ -56,7 +56,7 @@ $$
 
 ### Position and velocity tasks
 
-We want to find the joint position $\mathbf q_h$ and velocity $\dot{\mathbf q}_h$ at impact. The three DOF for the face center and two for the direction of its unit normal give a five-DOF task. Both targets are given in world coordinates.
+We want to find the joint position $\mathbf q_h$ and velocity $\dot{\mathbf q}_h$ at impact. The three DOF for the face center and two for the direction of its unit normal give a five-DOF task. Both targets are given in world coordinates. In order to enable off center hits, we additionally add two virtual prismatic joints that can slide along the paddle, so $\mathbf{q}_h \in \mathbb{R}^9$
 
 At $t_h$, the configuration $\mathbf q_h$ must reach the desired face center and pointing direction,
 
@@ -72,7 +72,7 @@ $$
 
 where $^0|R_p$ expresses the paddle face orientation in world coordinates. At $\mathbf q_0$, we compute both faces' outward normals in world coordinates and simply choose the face with the larger dot product with $\mathbf n_d$. For a horizontal paddle, the upward-facing side is chosen when $n_{d,z}>0$ and the downward-facing side is chosen when $n_{d,z}<0$. We use the chosen face's kinematic chain throughout the stroke solve.
 
-Since our orientation task is only 2 DOF, $J(\mathbf q)\in\mathbb R^{5\times7}$. Let $R_i={}^0|R_p(\mathbf q^{(i)})$. This can be shown concretely:
+Since our orientation task is only 2 DOF, $J(\mathbf q)\in\mathbb R^{5\times9}$. Let $R_i={}^0|R_p(\mathbf q^{(i)})$. This can be shown concretely:
 
 $$
 \begin{aligned}
@@ -131,30 +131,76 @@ u_i^T J' v_i + (\sigma_i v_i^T) v_i' &= \sigma_i' + (0) \\
 u_i^T J' v_i &= \sigma_i' 
 \end{align*}
 $$
-In summary, our tasks are:
+**this derivation follows from MIT's course, [Matrix Methods in Data Analysis, Signal Processing, And Machine Learning](https://ocw.mit.edu/courses/18-065-matrix-methods-in-data-analysis-signal-processing-and-machine-learning-spring-2018/resources/lecture-16-derivatives-of-inverse-and-singular-values/)**
+
+### Weighted Jacobian
+
+We normalize each joint velocity by " $\dot q_{i,\max}$". With $W=\operatorname{diag}(\dot q_{1,\max},\ldots,\dot q_{9,\max})$, this gives
+
+$$
+\dot{\bar q}_i = \frac{\dot q_i}{\dot q_{i,\max}},
+\qquad \dot{\bar q}=W^{-1}\dot q,
+\qquad \dot q=W\dot{\bar q}.
+$$
+
+Substituting for $\dot q$ in the primary task shows why $W$ scales the columns of $J_p$.
+
+$$
+\dot x_p=J_p\dot q=\underbrace{J_pW}_{\bar J_p}\dot{\bar q},
+\qquad \dot{\bar q}_p=\bar J_p^+\dot x_p,
+\qquad \dot q_p=W\bar J_p^+\dot x_p.
+$$
+
+We use the Panda URDF's velocity limits for the arm weights and choose a reference speed of $0.1\,\mathrm{m/s}$ for the two virtual paddle sliders to make moving the contact point more expensive. Starting at the paddle center, this favors using the arm when either motion can reach the ball.
+
+To minimize the cost function in weighted coordinates, we need its gradient in the weighted coordinates. The primary task however is expressed in unnormalized coordinates so we'll want to use $N = I-J_p^+J_p$ project to onto its null space. Let $P = I-\bar J_p^+\bar J_p$ be the null operator for $\bar J_p$. Using $J_p=\bar J_p W^{-1}$ and the column gradient $g_q=\nabla_q C$,
+
 $$
 \begin{align*}
-\dot{q_p} &= J_p^{\dagger} \dot{x_p} \\
-\dot{q_s} &= - \lambda \nabla C(q) \\
-\dot{q} &= \dot{q_p} + (I - J_p^{\dagger}J_p)\dot{q_s}
+N &= I-J_p^\# J_p\\
+  &= WW^{-1}-W\bar J_p^+\bar J_p W^{-1}\\
+  &= W(I-\bar J_p^+\bar J_p)W^{-1}=WPW^{-1},\\
+\end{align*}
+$$
+We can now express $P$ in terms of $N$.  As $$g_{\bar q} = Wg_q$$,
+$$
+\begin{align*}
+\Delta\bar q_s
+  &= -\lambda P(Wg_q)\\
+  &= -\lambda (W^{-1}NW)(Wg_q)\\
+  &= -\lambda W^{-1}NW^2g_q.\\[4pt]
+\Delta q_s
+  &= W\Delta\bar q_s\\
+  &= -\lambda NW^2g_q.
 \end{align*}
 $$
 
-### Newton Raphson
 
+The Newton solver uses the same scaling for increments, $\Delta q=W\Delta\bar q$. Writing $J_p^\#=W(J_pW)^+$ for the undamped weighted inverse, the primary and secondary tasks are
+$$
+\begin{align*}
+\dot{q_p} &= J_p^\# \dot{x_p} \\
+\dot{q_s} &= - \lambda W^2 \nabla C(q) \\
+\dot{q} &= \dot{q_p} + (I - J_p^\# J_p)\dot{q_s}
+\end{align*}
+$$
+
+
+### Newton Raphson
+ 
 At iteration $i$, let $J_{p,i}=J_p(\mathbf q^{(i)})$ be the primary task jacobian. For step size $c$ and the null task the Newton-Raphson joint update is therefore
 
 $$
 \begin{align*}
 \mathbf q^{(i+1)}
-&= \mathbf q^{(i)} + c\,\dot{\mathbf q}^{(i)} \\
+&= \mathbf q^{(i)} + \Delta\mathbf q_i \\
 &= \mathbf q^{(i)} + c\left(
-J_{p,i}^{\dagger}
+J_{p,i}^{\#}
 \begin{bmatrix}
 \mathbf p_{\text{paddle}}-\mathbf p(\mathbf q^{(i)}) \\
 A R_i^T(\mathbf n_i \times \mathbf n_d)
 \end{bmatrix}
-- \lambda\bigl(I-J_{p,i}^{\dagger}J_{p,i}\bigr)\nabla C(\mathbf q^{(i)})
+- \lambda\bigl(I-J_{p,i}^{\#}J_{p,i}\bigr)W^2\nabla C(\mathbf q^{(i)})
 \right).
 \end{align*}
 $$
