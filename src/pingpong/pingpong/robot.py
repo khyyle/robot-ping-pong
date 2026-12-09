@@ -144,6 +144,7 @@ class Robot:
         
         self.q_0 = np.array([0.0, -0.65, 0.0, -2.15, 0.0, 1.5, 0.78]) # manually tested home configuration
         self.t_h: float | None = None                                 # time of contact
+        self._check_fallback_speed = False
 
         self.lower_joint_bounds, self.upper_joint_bounds = self.front_chain.position_bounds.T
         self.q_mid = (self.lower_joint_bounds + self.upper_joint_bounds) / 2
@@ -192,10 +193,17 @@ class Robot:
         converged = [stroke for error, stroke in candidate_strokes if error < IK_TOLERANCE]
         if not converged:
             min_error, closest_stroke = min(candidate_strokes, key=lambda candidate: candidate[0])
-            self.t_h, self.q_h, self.q_hdot = closest_stroke
-            raise ValueError(f"Impact IK did not converge (residual {min_error:.2e}).")
 
-        self.t_h, self.q_h, self.q_hdot = self._select_shot_candidate(converged)
+            t_h, q_h, q_hdot = closest_stroke
+            _, swing_rates = _sample_joint_spline(t_h, self.q_0, q_h, 0, q_hdot)
+            _, recovery_rates = _sample_joint_spline(RECOVERY_TIME, q_h, self.q_0, q_hdot, 0)
+            speed_ratio = np.max(np.abs(np.vstack((swing_rates, recovery_rates))) / self.front_chain.speed_limits)
+            if speed_ratio <= 3:
+                self.t_h, self.q_h, self.q_hdot = closest_stroke
+                raise ValueError(f"Impact IK did not converge (residual {min_error:.2e}).")
+
+        if converged:
+            self.t_h, self.q_h, self.q_hdot = self._select_shot_candidate(converged)
 
     def _solve_impact(
         self, ball_at_hit: Ball, target_pos: np.ndarray, flight_time: float,
@@ -300,7 +308,6 @@ class Robot:
         """
         Of the positions that the robot arm can reach, select the most optimal shot.
         """
-        lower_angle_limits, upper_angle_limits = self.front_chain.position_bounds.T
 
         def score(t_h, q_h, q_hdot):
             swing_angles, swing_rates = _sample_joint_spline(t_h, self.q_0, q_h, 0, q_hdot)
@@ -311,8 +318,8 @@ class Robot:
 
             max_angle_overshoot = max(
                 0.0,
-                np.max(lower_angle_limits - stroke_angles),
-                np.max(stroke_angles - upper_angle_limits),
+                np.max(self.lower_joint_bounds - stroke_angles),
+                np.max(stroke_angles - self.upper_joint_bounds),
             )
             peak_speed_ratio = np.max(np.abs(stroke_rates) / self.front_chain.speed_limits)
 
