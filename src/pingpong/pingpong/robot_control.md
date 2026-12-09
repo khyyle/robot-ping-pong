@@ -131,7 +131,15 @@ u_i^T J' v_i + (\sigma_i v_i^T) v_i' &= \sigma_i' + (0) \\
 u_i^T J' v_i &= \sigma_i' 
 \end{align*}
 $$
-**this derivation follows from MIT's course, [Matrix Methods in Data Analysis, Signal Processing, And Machine Learning](https://ocw.mit.edu/courses/18-065-matrix-methods-in-data-analysis-signal-processing-and-machine-learning-spring-2018/resources/lecture-16-derivatives-of-inverse-and-singular-values/)**
+*this derivation follows from MIT's course, [Matrix Methods in Data Analysis, Signal Processing, And Machine Learning](https://ocw.mit.edu/courses/18-065-matrix-methods-in-data-analysis-signal-processing-and-machine-learning-spring-2018/resources/lecture-16-derivatives-of-inverse-and-singular-values/)*
+
+The above methods clearly avoid singular positions, but they are computationally expensive and potentially difficult to optimize. To remedy this, consider the following cost function (courtesy of Prof Gunter):
+$$
+C(q) = \frac{1}{2} ||q - q_{\mathrm mid}||^2.
+$$
+
+For the Panda robot utilized here, singularities are largely located at the extents of the workspace (or also very close to the center) where joints must be fully extended or folded back on themselves. Intuitively, this cost function can achieve nearly the same results as the above functions by preferring to not fully extend the joints in either direction.
+
 
 ### Weighted Jacobian
 

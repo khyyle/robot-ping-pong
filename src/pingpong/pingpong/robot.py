@@ -41,8 +41,7 @@ IK_TOLERANCE = 1e-6   # stacked position (m) / orientation (rad) error norm
 IK_MAX_ITERS = 200
 IK_STEP = 1.0         # Newton-Raphson step scale c, 0 < c <= 1
 
-LAMBDA_SECONDARY = 0.05 # secondary task weighting
-COST_DAMPING = 0.1      # keeps the posture cost finite at a singularity
+LAMBDA_SECONDARY = 0.2 # secondary task weighting
 
 SLIDE_WEIGHT = 0.1
 MAX_CONTACT_OFFSET = 0.08
@@ -146,6 +145,9 @@ class Robot:
         self.q_0 = np.array([0.0, -0.65, 0.0, -2.15, 0.0, 1.5, 0.78]) # manually tested home configuration
         self.t_h: float | None = None                                 # time of contact
 
+        self.lower_joint_bounds, self.upper_joint_bounds = self.front_chain.position_bounds.T
+        self.q_mid = (self.lower_joint_bounds + self.upper_joint_bounds) / 2
+
         #####################################################################
         # Publish the joints and the desired frame through the sim node for RViz.
         self.pubjoint = node.create_publisher(JointState, '/joint_states', 10)
@@ -230,16 +232,13 @@ class Robot:
         # Newton-Raphson for the impact configuration.
         q_h = np.concatenate((self.q_0, [0.0, 0.0])) # start at paddle center
         weights = np.concatenate((self.front_chain.speed_limits, [SLIDE_WEIGHT, SLIDE_WEIGHT]))
-        
+        W = np.diag(weights)
+
         if chain is self.front_chain:
             chain = self.front_contact_chain
         else:
             chain = self.back_contact_chain
 
-        
-        W = np.diag(weights)
-
-        lower, upper = chain.position_bounds.T
         best_error = np.inf
         best_pose = None
 
@@ -268,9 +267,10 @@ class Robot:
             ####
             # secondary task
             N = np.eye(q_h.size) - J_p_inv @ J_p # weighted null projector
-            cost_grad = self._cost_gradient(chain, q_h, W, U, s, Vt)
             
-
+            # the gradient for cost function C(q) = 1/2 ||q - q_mid||^2
+            cost_grad = np.concatenate((q_h[:7] - self.q_mid, [0.0, 0.0]))
+            
             ####
             # newton raphson update
             residual = np.linalg.norm(error)
@@ -290,36 +290,13 @@ class Robot:
                 paddle_offset *= MAX_CONTACT_OFFSET / radius
 
             # require joints to be within URDF limits
-            q_h[:7] = np.clip(q_h[:7], lower[:7], upper[:7])
+            q_h[:7] = np.clip(q_h[:7], self.lower_joint_bounds, self.upper_joint_bounds)
 
         arm_angles, arm_J = best_pose
         xdot_d = np.concatenate([v_paddle, [0.0, 0.0]])
         q_hdot = np.linalg.pinv(arm_J) @ xdot_d  # sliders stay fixed
 
         return arm_angles, q_hdot, best_error
-    
-    def _cost_gradient(self, chain: KinematicChain, q, W, U, s, Vt):
-        """compute the gradient of C(q) = mean(1 / (s^2 + damping^2))"""
-        def weighted_J_at(pose):
-            _, R, Jv, Jw = chain.fkin(pose)
-            return np.vstack([Jv, (R.T @ Jw)[:2]]) @ W
-
-        # compute sigma_i' = u_i^T (dJ/dq_k) v_i using central differences
-        # for the jacobian gradient.
-        # recall central differences can be computed as 
-        # dJ/dq ~ ( (f(x + h) - f(x - h) ) / 2h
-        h = 1e-5
-        sigma_grad = np.empty_like(q)
-        for k in range(q.size):
-            offset = np.zeros_like(q)
-            offset[k] = h
-
-            dJ_dq = (weighted_J_at(q + offset) - weighted_J_at(q - offset)) / (2*h)
-
-            d_sigma = np.diag(U.T @ dJ_dq @ Vt.T) # pick out entries where u_i, v_i match
-            sigma_grad[k] = -2 * np.mean(s * d_sigma / (s**2 + COST_DAMPING**2)**2)
-
-        return sigma_grad
 
     def _select_shot_candidate(self, candidates: list[_ShotCandidate]) -> _ShotCandidate:
         """
