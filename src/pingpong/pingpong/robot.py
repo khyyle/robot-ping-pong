@@ -31,17 +31,18 @@ ANGLE_OVERSHOOT_WEIGHT = 2
 
 MIN_HIT_X = 0.10
 MAX_HIT_X = 0.80
-MAX_HIT_TIME_SAMPLES = 15
+MAX_HIT_TIME_SAMPLES = 20
 
 MIN_FLIGHT_TIME = 0.30
 MAX_FLIGHT_TIME = 4.00
-FLIGHT_TIME_SAMPLES = 15
+FLIGHT_TIME_SAMPLES = 20
 
 IK_TOLERANCE = 1e-6   # stacked position (m) / orientation (rad) error norm
-IK_MAX_ITERS = 200
+IK_MAX_ITERS = 300
 IK_STEP = 1.0         # Newton-Raphson step scale c, 0 < c <= 1
 
-LAMBDA_SECONDARY = 0.2 # secondary task weighting
+LAMBDA_SECONDARY = 0.05 # initial midpoint gain
+SECONDARY_FADE_ITERS = 200
 
 SLIDE_WEIGHT = 0.1
 MAX_CONTACT_OFFSET = 0.08
@@ -242,7 +243,7 @@ class Robot:
         best_error = np.inf
         best_pose = None
 
-        for _ in range(IK_MAX_ITERS):
+        for i in range(IK_MAX_ITERS):
             p, R, Jv, Jw = chain.fkin(q_h)
 
             pos_err = ep(p_paddle, p)
@@ -256,13 +257,7 @@ class Robot:
             error = np.concatenate([pos_err, rot_err])
             J_p = np.vstack([Jv, (R.T @ Jw)[:2]]) # propagate to paddle frame too
             J_p_weighted = J_p @ W
-
-            # invert the weighted primary jacobian
-            U, s, Vt = np.linalg.svd(J_p_weighted, full_matrices=False)
-            
-            # compute Moore-Penrose inverse
-            s_inv = np.where(s > 1e-12, 1/s, 0)
-            J_p_inv = W @ (Vt.T * s_inv) @ U.T
+            J_p_inv = W @ np.linalg.pinv(J_p_weighted)
 
             ####
             # secondary task
@@ -279,8 +274,13 @@ class Robot:
                 best_pose = q_h[:7], J_p[:, :7]
             if residual < IK_TOLERANCE:
                 break
-            
-            q_h = q_h + IK_STEP * (J_p_inv @ error - LAMBDA_SECONDARY * N @ (weights**2 * cost_grad))
+
+            # linear schedule from LAMBDA_SECONDARY to 0 over SECONDARY_FADE_ITERS
+            # for large secondary task errors, higher order terms can change the primary contact pose
+            # this also helps near the endpoints where secondary error can be > primary error causing
+            # it to fail to converge.
+            secondary_gain = LAMBDA_SECONDARY * max(0.0, 1.0 - i / (SECONDARY_FADE_ITERS - 1))
+            q_h = q_h + IK_STEP * (J_p_inv @ error - secondary_gain * N @ (weights**2 * cost_grad))
         
             # require virtual joints to be on the paddle
             paddle_offset = q_h[7:]
