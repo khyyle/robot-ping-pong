@@ -214,9 +214,7 @@ class Robot:
         """
         Solve for the arm's q_h and q_hdot.
 
-        This method makes some simplifying choices:
-        - the paddle's tilt rate at impact is zero
-        - the contact point is fixed at the center unless off_center allows it to slide
+        Only the normal velocity of the chosen contact point is constrained at impact.
 
         Returns
         -------
@@ -235,7 +233,7 @@ class Robot:
             return self.q_0, np.zeros_like(self.q_0), 0.0, True
         n_d = dv / dv_norm
         p_paddle = p_h - BALL_RADIUS * n_d
-        v_paddle = (v_in @ n_d + dv_norm / (1 + PADDLE_RESTITUTION)) * n_d
+        v_paddle = (v_in @ n_d + dv_norm / (1 + PADDLE_RESTITUTION))
 
         # Strike with whichever face already points closest to n_d at home.
         chain = max((self.front_chain, self.back_chain), key=lambda c: c.fkin(self.q_0)[1][:, 2] @ n_d)
@@ -310,7 +308,8 @@ class Robot:
             q_h[:7] = np.clip(q_h[:7], self.lower_joint_bounds, self.upper_joint_bounds)
 
         arm_angles, arm_J = best_pose
-        q_hdot = np.linalg.pinv(arm_J[:3]) @ v_paddle
+        normal_jacobian = n_d[None, :] @ arm_J[:3]
+        q_hdot = np.linalg.pinv(normal_jacobian)[:, 0] * v_paddle
 
         return arm_angles, q_hdot, best_error, converged
 
