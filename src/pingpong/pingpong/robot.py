@@ -43,9 +43,8 @@ IK_STEP = 1.0         # Newton-Raphson step scale c, 0 < c <= 1
 LAMBDA_SECONDARY = 0.05 # initial midpoint gain
 SECONDARY_FADE_ITERS = 200
 
-SLIDE_WEIGHT = 0.1
+SLIDE_WEIGHT = 0.04
 MAX_CONTACT_OFFSET = 0.08
-
 
 _ShotCandidate = tuple[float, np.ndarray, np.ndarray]  # (t_h, q_h, q_hdot)
 
@@ -239,7 +238,8 @@ class Robot:
 
         # Newton-Raphson for the impact configuration.
         q_h = np.concatenate((self.q_0, [0.0, 0.0])) # start at paddle center
-        weights = np.concatenate((self.front_chain.speed_limits, [SLIDE_WEIGHT, SLIDE_WEIGHT]))
+        panda_movement_magnitude = self.upper_joint_bounds - self.lower_joint_bounds
+        weights = np.concatenate((panda_movement_magnitude, [SLIDE_WEIGHT, SLIDE_WEIGHT]))
         W = np.diag(weights)
 
         if chain is self.front_chain:
