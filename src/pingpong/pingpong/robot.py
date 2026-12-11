@@ -275,7 +275,7 @@ class Robot:
             # secondary task
             N = np.eye(q_h.size) - J_p_inv @ J_p # weighted null projector
             
-            # the gradient for cost function C(q) = 1/2 ||q - q_mid||^2
+            # gradient of cost function C(q) = 1/2 ||W_arm^-1 (q_arm - q_mid)||^2
             cost_grad = np.concatenate((q_h[:7] - self.q_mid, [0.0, 0.0]))
             
             ####
@@ -297,7 +297,7 @@ class Robot:
             # this also helps near the endpoints where secondary error can be > primary error causing
             # it to fail to converge.
             secondary_gain = LAMBDA_SECONDARY * max(0.0, 1.0 - i / (SECONDARY_FADE_ITERS - 1))
-            q_h = q_h + IK_STEP * (J_p_inv @ error - secondary_gain * N @ (weights**2 * cost_grad))
+            q_h = q_h + IK_STEP * (J_p_inv @ error - secondary_gain * N @ cost_grad)
         
             # require virtual joints to be on the paddle
             paddle_offset = q_h[7:]
