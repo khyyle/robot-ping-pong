@@ -36,7 +36,8 @@ MIN_FLIGHT_TIME = 0.30
 MAX_FLIGHT_TIME = 4.00
 FLIGHT_TIME_SAMPLES = 20
 
-IK_TOLERANCE = 1e-6   # stacked position (m) / orientation (rad) error norm
+IK_POSITION_TOLERANCE = 1e-6  # m
+IK_ANGLE_TOLERANCE = 1e-6     # rad
 IK_MAX_ITERS = 300
 IK_STEP = 1.0         # Newton-Raphson step scale c, 0 < c <= 1
 
@@ -178,18 +179,21 @@ class Robot:
         """
         self.t_h = None
         candidate_strokes = []
+        converged = []
 
         for t_h in _candidate_hit_times(ball):
             ball_at_hit = step_ball(ball, t_h).ball
             for flight_time in _candidate_flight_times(ball_at_hit, target_pos):
-                q_h, q_hdot, error = self._solve_impact(ball_at_hit, target_pos, flight_time)
-                candidate_strokes.append((error, (t_h, q_h, q_hdot)))
+                q_h, q_hdot, error, pose_converged = self._solve_impact(ball_at_hit, target_pos, flight_time)
+                stroke = (t_h, q_h, q_hdot)
+                candidate_strokes.append((error, stroke))
+                if pose_converged:
+                    converged.append(stroke)
 
         if not candidate_strokes:
             # No impact/return time pair to try. Hold home while the ball plays out.
             return
 
-        converged = [stroke for error, stroke in candidate_strokes if error < IK_TOLERANCE]
         if not converged:
             min_error, closest_stroke = min(candidate_strokes, key=lambda candidate: candidate[0])
 
@@ -206,7 +210,7 @@ class Robot:
 
     def _solve_impact(
         self, ball_at_hit: Ball, target_pos: np.ndarray, flight_time: float,
-    ) -> tuple[np.ndarray, np.ndarray, float]:
+    ) -> tuple[np.ndarray, np.ndarray, float, bool]:
         """
         Solve for the arm's q_h and q_hdot.
 
@@ -216,9 +220,9 @@ class Robot:
 
         Returns
         -------
-        tuple[np.ndarray, np.ndarray, float]
-            Joint angles within the model's position limits and joint rates
-            for the desired outgoing ball velocity, and the remaining IK error.
+        tuple[np.ndarray, np.ndarray, float, bool]
+            Arm angles, joint rates, sum of position and angle errors for
+            fallback ranking, and whether both pose tolerances were met.
         """
         p_h, v_in = ball_at_hit.p, ball_at_hit.v
         v_out = _outgoing_velocity(p_h, target_pos, flight_time)
@@ -228,7 +232,7 @@ class Robot:
         dv_norm = np.linalg.norm(dv)
         if dv_norm < 1e-9:
             # we dont need to move the paddle, the ball will hit the target
-            return self.q_0, np.zeros_like(self.q_0), 0.0
+            return self.q_0, np.zeros_like(self.q_0), 0.0, True
         n_d = dv / dv_norm
         p_paddle = p_h - BALL_RADIUS * n_d
         v_paddle = (v_in @ n_d + dv_norm / (1 + PADDLE_RESTITUTION)) * n_d
@@ -257,7 +261,8 @@ class Robot:
 
             # NOTE: we propagate error/jac paddle frame so rotation about paddle normal is free
             n = R[:, 2] # current paddle orientation in world frame
-            rot_err = (R.T @ np.cross(n, n_d))[:2] # error propagated to paddle frame
+            normal_cross = np.cross(n, n_d)
+            rot_err = (R.T @ normal_cross)[:2] # error propagated to paddle frame
             
             #### 
             # primary task
@@ -275,11 +280,16 @@ class Robot:
             
             ####
             # newton raphson update
-            residual = np.linalg.norm(error)
-            if residual < best_error:
+            position_error = np.linalg.norm(pos_err)
+
+            # ||n_1 x n_2|| = sin(theta), n_1^T n_2 = cos(theta)
+            angle_error = np.arctan2(np.linalg.norm(normal_cross), n @ n_d)
+            converged = position_error <= IK_POSITION_TOLERANCE and angle_error <= IK_ANGLE_TOLERANCE
+            residual = position_error + angle_error
+            if converged or residual < best_error:
                 best_error = residual
                 best_pose = q_h[:7], J_p[:, :7]
-            if residual < IK_TOLERANCE:
+            if converged:
                 break
 
             # linear schedule from LAMBDA_SECONDARY to 0 over SECONDARY_FADE_ITERS
@@ -302,7 +312,7 @@ class Robot:
         arm_angles, arm_J = best_pose
         q_hdot = np.linalg.pinv(arm_J[:3]) @ v_paddle
 
-        return arm_angles, q_hdot, best_error
+        return arm_angles, q_hdot, best_error, converged
 
     def _select_shot_candidate(self, candidates: list[_ShotCandidate]) -> _ShotCandidate:
         """
